@@ -1,0 +1,14 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked

@@ -1,0 +1,45 @@
+[package]
+name = "rovora-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "rovora-studio"
+
+[[bin]]
+name = "rovora-studio"
+path = "src/main.rs"
+
+[dependencies]
+rovora-contracts.workspace = true
+rovora-design.workspace = true
+rovora-assets.workspace = true
+rovora-project.workspace = true
+rovora-agents.workspace = true
+rovora-studio-gateway.workspace = true
+rovora-bridge.workspace = true
+rovora-cloud.workspace = true
+rovora-render.workspace = true
+rovora-attach.workspace = true
+base64 = "0.22"
+rovora-process.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-channel.workspace = true
+gpui-kit = { version = "=1.1.0", features = ["tree-sitter-lua", "speech"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1"
+anyhow = "1"
+tree-sitter-luau = "1.2.0"
+
+[dev-dependencies]
+tree-sitter = "0.27"
+tempfile.workspace = true
+
+[features]
+# Lets tests drive the real window: see docs/development.md.
+driver = ["gpui-kit/driver"]
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

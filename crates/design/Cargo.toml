@@ -1,0 +1,16 @@
+[package]
+name = "rovora-design"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rovora-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+rustybuzz = "0.20"
+
+[dev-dependencies]
+mlua = { version = "0.11", features = ["luau", "vendored", "serde"] }

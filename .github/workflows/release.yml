@@ -1,0 +1,30 @@
+name: Release
+# Pushing a tag such as v0.1.0 tests the source, builds the installer from it and publishes both.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches Cargo.toml
+        shell: pwsh
+        run: if (-not (Select-String -Path Cargo.toml -Pattern "^version = `"$($env:GITHUB_REF_NAME.TrimStart('v'))`"$")) { throw 'The tag and the version in Cargo.toml differ' }
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo test --workspace --locked
+      - name: Install Inno Setup if the runner lacks it
+        shell: pwsh
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - run: installer\build.ps1
+        shell: pwsh
+      - name: Install it, run it, remove it
+        shell: pwsh
+        run: installer\check.ps1
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist\RoVora-Studio-Setup-*).FullName --title "RoVora Studio $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file docs/release-notes.md --verify-tag

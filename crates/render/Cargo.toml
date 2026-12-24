@@ -1,0 +1,18 @@
+[package]
+name = "rovora-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rovora-assets.workspace = true
+rovora-cloud.workspace = true
+rovora-design.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rustybuzz = "0.20"
+tiny-skia = "0.12"
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "rovora-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+gltf = { version = "1", default-features = false, features = ["import", "utils", "names"] }
+
+[dev-dependencies]
+tempfile.workspace = true
