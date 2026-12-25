@@ -9,6 +9,7 @@ mod design;
 mod cloud;
 mod compact;
 mod effort;
+mod glass;
 mod glide;
 mod pages;
 mod shell;
@@ -215,6 +216,8 @@ pub struct Toast {
 
 pub struct Studio {
     prefs: Prefs,
+    /// The strength in use: `prefs.glass`, or 0 while Windows has transparency switched off.
+    glass: f32,
     store: Arc<Mutex<Store>>,
     page: Page,
     project: Option<Workspace>,
@@ -349,20 +352,25 @@ impl Studio {
                 }
             }),
             cx.observe_in(&speech, window, Self::dictation),
+            // Windows' own transparency switch may have changed while another window was in front.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.glass = glass::apply(this.prefs.glass, window);
+                    cx.notify();
+                }
+            }),
             // Keeps the line and column under the editors current.
             cx.observe(&editor, |_, _, cx| cx.notify()),
             cx.observe(&viewer, |_, _, cx| cx.notify()),
         ];
-        if prefs.glass < 0.1 {
-            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
-        }
+        let glass = glass::apply(prefs.glass, window);
         let mut this = Self {
             store: Arc::new(Mutex::new(store)), page: Page::Home, project: None, projects: vec![], popover: None, popover_closed: None, toasts: vec![], next_id: 0,
             jobs: BTreeMap::new(), providers: BTreeMap::new(), sessions: vec![], chats: BTreeMap::new(), active: None, composer, composer_text: String::new(), attached: vec![],
             deck: 0, deck_scroll: ScrollHandle::new(), speech, dictated_from: None, chat_scroll: ScrollHandle::new(), glide: None, open_tools: BTreeSet::new(), motion: Default::default(),
             palette: None, palette_at: 0, style: StyleProfile::default(), screens: vec![], drafts: vec![], design: Default::default(), stage: Default::default(), viewers: Default::default(), library: None,
             cloud: cloud::CloudState::new(window, cx), auto: Default::default(), pages: pages::Pages::new(window, cx), gateway: None, studios: vec![], target: None, studio_error: None, checkpoints: vec![], skills: vec![],
-            enabled_skills: vec![], icon_packs: vec![], icon_packs_off: vec![], index: Default::default(), editor, viewer, focus: cx.focus_handle(), fill: vec![], _subscriptions: subscriptions, prefs,
+            enabled_skills: vec![], icon_packs: vec![], icon_packs_off: vec![], index: Default::default(), editor, viewer, focus: cx.focus_handle(), fill: vec![], _subscriptions: subscriptions, prefs, glass,
         };
         this.projects = this.store.lock().unwrap().projects().unwrap_or_default();
         for provider in Provider::ALL {

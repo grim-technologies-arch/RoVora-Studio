@@ -317,7 +317,7 @@ pub(crate) fn look(path: &Path, room: &mut Room) -> Found {
         return formats::office(path, &ext, room);
     }
     if is_archive(&head, &ext) {
-        return archive(path, &ext, room);
+        return archive(path, &head, &ext, room);
     }
     if let Some(found) = media::image(path, &head, &ext, room) {
         return found;
@@ -344,7 +344,7 @@ fn is_archive(head: &[u8], ext: &str) -> bool {
         || matches!(ext, "iso" | "cab" | "lzh")
 }
 
-fn archive(path: &Path, ext: &str, room: &mut Room) -> Found {
+fn archive(path: &Path, head: &[u8], ext: &str, room: &mut Room) -> Found {
     let failed = |why: String| Found { kind: Some(Kind::Archive), notes: vec![why], ..Default::default() };
     if room.depth >= 3 {
         return failed("This archive sits too deep inside other archives, so it was not unpacked.".into());
@@ -355,7 +355,13 @@ fn archive(path: &Path, ext: &str, room: &mut Room) -> Found {
     }
     // A single compressed file is not an archive to `tar`.
     let single = ext == "gz" && !path.file_stem().is_some_and(|s| extension(Path::new(s)) == "tar");
-    let result = if single { gunzip(path, &to) } else { unpack(path, &to) };
+    let result = if head.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        seven(path, &to)
+    } else if single || PACKED.iter().any(|m| head.starts_with(m)) {
+        plain(path, head, &to, room)
+    } else {
+        unpack(path, &to)
+    };
     let mut found = look_in(&to, Kind::Archive, room);
     if let Err(e) = result {
         found.notes.push(e);
@@ -363,15 +369,70 @@ fn archive(path: &Path, ext: &str, room: &mut Room) -> Found {
     found
 }
 
-fn gunzip(path: &Path, to: &Path) -> Result<(), String> {
-    use std::io::Read;
+/// bzip2, xz and zstd. The `tar` of Windows 10 cannot read them, nor 7z, so they are opened here.
+const PACKED: [&[u8]; 3] = [b"BZh", b"\xfd7zXZ\x00", b"\x28\xb5\x2f\xfd"];
+
+/// Opens one compressed file, and the tar archive inside it if there is one.
+fn plain(path: &Path, start: &[u8], to: &Path, room: &mut Room) -> Result<(), String> {
+    use std::io::{BufReader, Read, copy};
+    let out = to.join(path.file_stem().unwrap_or("file".as_ref()));
     let work = || -> std::io::Result<()> {
-        let mut input = flate2::read::MultiGzDecoder::new(fs::File::open(path)?).take(LIMIT);
-        let mut out = fs::File::create(to.join(path.file_stem().unwrap_or("file".as_ref())))?;
-        std::io::copy(&mut input, &mut out).map(drop)
+        let file = BufReader::new(fs::File::open(path)?);
+        let input: Box<dyn Read> = if start.starts_with(PACKED[0]) {
+            Box::new(bzip2::read::MultiBzDecoder::new(file))
+        } else if start.starts_with(PACKED[1]) {
+            Box::new(lzma_rust2::XzReader::new(file, true))
+        } else if start.starts_with(PACKED[2]) {
+            Box::new(ruzstd::decoding::StreamingDecoder::new(file).map_err(std::io::Error::other)?)
+        } else {
+            Box::new(flate2::read::MultiGzDecoder::new(file))
+        };
+        copy(&mut input.take(LIMIT), &mut fs::File::create(&out)?).map(drop)
     };
-    work().map_err(|e| format!("Could not unpack this file: {e}"))
+    let done = work().map_err(|e| format!("Not everything could be unpacked: {e}"));
+    if head(&out, 600).get(257..262) == Some(b"ustar") {
+        let tar = room.path(".tar");
+        fs::rename(&out, &tar).map_err(|e| format!("Could not unpack this file: {e}"))?;
+        let inside = unpack(&tar, to);
+        let _ = fs::remove_file(&tar);
+        return done.and(inside);
+    }
+    done
 }
+
+fn seven(path: &Path, to: &Path) -> Result<(), String> {
+    use sevenz_rust2::{ArchiveReader, Error, Password};
+    use std::{io::Read, path::Component};
+    let started = Instant::now();
+    let (mut bytes, mut files, mut full) = (0, 0, false);
+    let done = ArchiveReader::open(path, Password::empty()).and_then(|mut archive| {
+        archive.for_each_entries(|entry, input| {
+            let name = Path::new(entry.name());
+            // Names that climb out of the folder, or name a drive or stream, are left out.
+            if entry.is_directory() || entry.name().contains(':') || !name.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+                return Ok(true);
+            }
+            full = bytes >= 2 * LIMIT || files >= 5 * FILES || started.elapsed() > Duration::from_secs(120);
+            if full {
+                return Ok(false);
+            }
+            let out = to.join(name);
+            fs::create_dir_all(out.parent().unwrap_or(to))?;
+            bytes += std::io::copy(&mut input.take(2 * LIMIT - bytes), &mut fs::File::create(&out)?)?;
+            files += 1;
+            Ok(true)
+        })
+    });
+    match done {
+        Err(Error::PasswordRequired | Error::MaybeBadPassword(_)) => Err(LOCKED.into()),
+        Err(e) => Err(format!("Not everything could be unpacked: {e}")),
+        Ok(()) if full => Err(TOO_MUCH.into()),
+        Ok(()) => Ok(()),
+    }
+}
+
+const LOCKED: &str = "This archive has a password, so its files could not be read. Tell the user.";
+const TOO_MUCH: &str = "It unpacks to more than 2 GB or 20,000 files, or takes too long, so only part of it was opened.";
 
 fn weigh(folder: &Path) -> (u64, usize) {
     fs::read_dir(folder).into_iter().flatten().flatten().fold((0, 0), |(bytes, files), e| match fs::symlink_metadata(e.path()) {
@@ -384,7 +445,7 @@ fn weigh(folder: &Path) -> (u64, usize) {
     })
 }
 
-/// Windows and macOS both ship libarchive's `tar`, which reads zip, rar, 7z, tar and more.
+/// Windows and macOS both ship libarchive's `tar`, which reads zip, rar, cab, iso, tar and more.
 fn unpack(path: &Path, to: &Path) -> Result<(), String> {
     let tar = std::env::var_os("SystemRoot").map(|r| Path::new(&r).join(r"System32\tar.exe")).filter(|p| p.is_file()).unwrap_or_else(|| "tar".into());
     let mut c = Command::new(tar);
@@ -392,11 +453,11 @@ fn unpack(path: &Path, to: &Path) -> Result<(), String> {
     c.arg("-xf").arg(path).arg("-C").arg(to);
     let done = run(c, Duration::from_secs(120), || {
         let (bytes, files) = weigh(to);
-        (bytes > 2 * LIMIT || files > 5 * FILES).then(|| "It unpacks to more than 2 GB or 20,000 files, so only part of it was opened.".to_string())
+        (bytes > 2 * LIMIT || files > 5 * FILES).then(|| TOO_MUCH.to_string())
     });
     done.map(drop).map_err(|e| {
         let locked = e.to_lowercase().contains("passphrase") || e.to_lowercase().contains("encrypt");
-        if locked { "This archive has a password, so its files could not be read. Tell the user.".into() } else { format!("Not everything could be unpacked: {}", e.lines().next().unwrap_or("unknown reason")) }
+        if locked { LOCKED.into() } else { format!("Not everything could be unpacked: {}", e.lines().next().unwrap_or("unknown reason")) }
     })
 }
 
@@ -566,6 +627,28 @@ mod tests {
         assert_eq!(views.len(), 1);
         for words in ["a/note.txt", "first words", "deep words", "IGUANA2", "30 x 20"] {
             assert!(text.contains(words), "{words} is missing from {text}");
+        }
+    }
+
+    /// Every kind is opened without help from the system's `tar`, which differs between Windows 10 and 11.
+    #[test]
+    fn other_archives_open_on_every_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("in/sub")).unwrap();
+        fs::write(dir.path().join("in/sub/note.txt"), "seven words").unwrap();
+        let seven = dir.path().join("a.7z");
+        sevenz_rust2::compress_to_path(dir.path().join("in"), &seven).unwrap();
+        let locked = dir.path().join("b.7z");
+        sevenz_rust2::compress_to_path_encrypted(dir.path().join("in"), &locked, "secret".into()).unwrap();
+        let (_a, file) = opened("a.7z", &fs::read(seven).unwrap());
+        assert!(brief(&[file]).0.contains("seven words"));
+        let (_b, file) = opened("b.7z", &fs::read(locked).unwrap());
+        assert!(brief(&[file]).0.contains("has a password"));
+
+        for (name, bytes) in [("n.tar.bz2", &include_bytes!("../samples/n.tar.bz2")[..]), ("n.tar.xz", include_bytes!("../samples/n.tar.xz")), ("n.tar.zst", include_bytes!("../samples/n.tar.zst")), ("n.txt.xz", include_bytes!("../samples/n.txt.xz")), ("n.tar.gz", include_bytes!("../samples/n.tar.gz"))] {
+            let (_c, file) = opened(name, bytes);
+            let text = brief(&[file]).0;
+            assert!(text.contains("packed words"), "{name}: {text}");
         }
     }
 

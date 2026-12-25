@@ -30,7 +30,7 @@ Not built yet: ZIP export, a terminal panel, resizable panels, several agents at
 
 ## Install
 
-**[Download the installer for Windows 11](https://github.com/grim-technologies-arch/RoVora-Studio/releases/latest)**. It installs for your user only and needs no administrator. It is not signed, so SmartScreen may warn: choose More info, then Run anyway.
+**[Download the installer for Windows 10 and 11](https://github.com/grim-technologies-arch/RoVora-Studio/releases/latest)**. It installs for your user only and needs no administrator. It is not signed, so SmartScreen may warn: choose More info, then Run anyway.
 
 You also need Roblox Studio with its MCP server turned on, and Claude Code or Codex signed in with your own account. Blender is needed only for 3D models. See [Install](docs/install.md).
 

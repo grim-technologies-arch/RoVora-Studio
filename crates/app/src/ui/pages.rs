@@ -255,7 +255,7 @@ impl Studio {
             .h_full()
             .p(px(24.0))
             .gap(px(14.0))
-            .child(h_flex().items_start().justify_between().child(heading("Assets", "Files stay on this computer until they are uploaded.")).child(button("export-all", Some("download-simple"), "Export all", Kind::Plain, !ids.is_empty(), Box::new(cx.listener(move |this, _, _, cx| this.export_assets(ids.clone(), cx))))))
+            .child(h_flex().items_start().gap(px(12.0)).child(heading("Assets", "Files stay on this computer until they are uploaded.").flex_1().min_w_0()).child(button("export-all", Some("download-simple"), "Export all", Kind::Plain, !ids.is_empty(), Box::new(cx.listener(move |this, _, _, cx| this.export_assets(ids.clone(), cx))))))
             .child(h_flex().gap(px(8.0)).child(div().flex_1().child(Input::new(&self.pages.rights))).child(button("import", Some("upload-simple"), "Import files", Kind::Primary, allowed, Box::new(cx.listener(|this, _, _, cx| this.import_assets(cx))))))
             .child(if assets.is_empty() {
                 empty("images", "No assets yet", "Say where your files came from, then import pictures, 3D models, sounds, videos or Roblox files.").into_any_element()
@@ -1141,10 +1141,10 @@ impl Studio {
                 .child(label("Appearance"))
                 .child(
                     rows([
-                        row("Glass", "How much of the desktop shows through", segments("glass", &["Solid", "Low", "Medium", "High"], match glass { g if g < 0.1 => 0, g if g < 0.5 => 1, g if g < 0.8 => 2, _ => 3 }, 260.0, move |i, window, cx| {
-                            window.set_background_appearance(if i == 0 { WindowBackgroundAppearance::Opaque } else { WindowBackgroundAppearance::Blurred });
+                        row("Glass", if glass >= 0.1 && self.glass == 0.0 { "Off while Windows has transparency effects switched off" } else { "How much of the desktop shows through" }, segments("glass", &["Solid", "Low", "Medium", "High"], match glass { g if g < 0.1 => 0, g if g < 0.5 => 1, g if g < 0.8 => 2, _ => 3 }, 260.0, move |i, window, cx| {
                             entity.update(cx, |this, cx| {
                                 this.prefs.glass = [0.0, 0.34, 0.62, 1.0][i];
+                                this.glass = super::glass::apply(this.prefs.glass, window);
                                 this.save_prefs();
                                 cx.notify();
                             })

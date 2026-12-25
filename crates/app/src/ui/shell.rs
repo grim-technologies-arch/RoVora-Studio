@@ -569,7 +569,7 @@ impl Render for Studio {
             Page::Skills => self.skills_page(cx),
             Page::Settings => self.settings_page(cx),
         };
-        let glass = self.prefs.glass;
+        let glass = self.glass;
         let sidebar = self.sidebar(cx);
         let open = if self.prefs.sidebar { SIDEBAR } else { 0.0 };
         let maximized = window.is_maximized();

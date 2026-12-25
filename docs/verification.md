@@ -74,3 +74,14 @@ Real chats on 24 December 2026, with Claude Sonnet 5.6 (medium) and Codex `gpt-6
 - `/compact`, Codex: the next answer still had the number. Stopping halfway left the chat usable.
 - Auto-compact, Claude: it ran between a message and its answer, in a chat reopened after a restart. The threshold was lowered with a Claude Code environment variable to reach it quickly.
 - Auto-compact, Codex: seen with a very low limit in a direct test of Codex, not in the app.
+
+## Windows 10
+
+Checked on 25 December 2026 on GitHub's Windows Server 2022 machine, build 20348. It has the Windows 10 desktop and none of what Windows 11 added. GitHub does not offer Windows 10 itself.
+
+- All unit tests, and the installer: install, run, remove.
+- The real window: every page, the four glass strengths, a design on eight devices, a code file, a 3D model, the command palette, the sidebar animation and the smallest window size, compared by eye with Windows 11.
+- With transparency effects switched off in Windows, the window is solid and Settings says why.
+- That Windows' own `tar` cannot read xz data. RoVora opens those files itself.
+
+Not checked there: a Windows 10 PC, a real graphics card, how the window feels while it is moved, agents, Roblox Studio, Blender, and pictures from PDF and video files.

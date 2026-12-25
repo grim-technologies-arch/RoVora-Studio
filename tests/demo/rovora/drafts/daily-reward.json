@@ -1,0 +1,219 @@
+{
+  "schemaVersion": 1,
+  "screenId": "daily-reward",
+  "title": "Daily Reward",
+  "revision": 1,
+  "styleProfile": "midnight-arcade",
+  "target": "StarterGui",
+  "root": {
+    "id": "reward-screen",
+    "type": "ScreenGui",
+    "props": {
+      "ResetOnSpawn": false,
+      "ScreenInsets": "CoreUISafeInsets",
+      "ZIndexBehavior": "Sibling"
+    },
+    "children": [
+      {
+        "id": "popup",
+        "type": "Frame",
+        "props": {
+          "AnchorPoint": [
+            0.5,
+            0.5
+          ],
+          "BackgroundColor3": "$color.surface",
+          "BorderSizePixel": 0,
+          "Position": [
+            0.5,
+            0,
+            0.5,
+            0
+          ],
+          "Size": [
+            0.92,
+            0,
+            0,
+            148
+          ]
+        },
+        "children": [
+          {
+            "id": "popup-radius",
+            "type": "UICorner",
+            "props": {
+              "CornerRadius": 18
+            }
+          },
+          {
+            "id": "limit",
+            "type": "UISizeConstraint",
+            "props": {
+              "MaxSize": [
+                284,
+                148
+              ]
+            }
+          },
+          {
+            "id": "edge",
+            "type": "UIStroke",
+            "props": {
+              "Color": "$color.outline",
+              "Thickness": 1
+            }
+          },
+          {
+            "id": "heading",
+            "type": "TextLabel",
+            "props": {
+              "BackgroundTransparency": 1,
+              "Font": "$font.heading",
+              "Position": [
+                0,
+                18,
+                0,
+                9
+              ],
+              "Size": [
+                1,
+                -68,
+                0,
+                32
+              ],
+              "Text": "Daily Reward",
+              "TextColor3": "$color.muted",
+              "TextSize": 16,
+              "TextXAlignment": "Left"
+            }
+          },
+          {
+            "id": "amount",
+            "type": "TextLabel",
+            "props": {
+              "BackgroundTransparency": 1,
+              "Font": "$font.heading",
+              "Position": [
+                0,
+                18,
+                0,
+                39
+              ],
+              "Size": [
+                1,
+                -68,
+                0,
+                32
+              ],
+              "Text": "+100 Coins",
+              "TextColor3": "$color.text",
+              "TextSize": 28,
+              "TextXAlignment": "Left"
+            }
+          },
+          {
+            "id": "close",
+            "type": "TextButton",
+            "props": {
+              "AutoButtonColor": false,
+              "BackgroundColor3": "$color.raised",
+              "BorderSizePixel": 0,
+              "Font": "$font.heading",
+              "Position": [
+                1,
+                -56,
+                0,
+                12
+              ],
+              "Size": [
+                0,
+                44,
+                0,
+                44
+              ],
+              "Text": "×",
+              "TextColor3": "$color.text",
+              "TextSize": 25
+            },
+            "states": {
+              "hover": {
+                "BackgroundColor3": "$color.outline"
+              },
+              "pressed": {
+                "BackgroundColor3": "$color.background"
+              }
+            },
+            "children": [
+              {
+                "id": "close-radius",
+                "type": "UICorner",
+                "props": {
+                  "CornerRadius": 12
+                }
+              }
+            ]
+          },
+          {
+            "id": "claim",
+            "type": "TextButton",
+            "props": {
+              "AutoButtonColor": false,
+              "BackgroundColor3": "$color.accent",
+              "BorderSizePixel": 0,
+              "Font": "$font.heading",
+              "Position": [
+                0,
+                14,
+                0,
+                88
+              ],
+              "Size": [
+                1,
+                -28,
+                0,
+                46
+              ],
+              "Text": "Claim",
+              "TextColor3": "$color.background",
+              "TextSize": 18
+            },
+            "states": {
+              "hover": {
+                "BackgroundColor3": "#62EACB"
+              },
+              "pressed": {
+                "BackgroundColor3": "#26BF9E"
+              }
+            },
+            "children": [
+              {
+                "id": "claim-radius",
+                "type": "UICorner",
+                "props": {
+                  "CornerRadius": 12
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "bindings": [
+    {
+      "name": "ClaimReward",
+      "node": "claim",
+      "action": {
+        "kind": "controller"
+      }
+    },
+    {
+      "name": "CloseReward",
+      "node": "close",
+      "action": {
+        "kind": "hide",
+        "target": "popup"
+      }
+    }
+  ]
+}

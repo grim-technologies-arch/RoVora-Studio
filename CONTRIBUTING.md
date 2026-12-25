@@ -22,3 +22,5 @@ $env:GPUI_KIT_DRIVER = 'stdin'
 ```
 
 Set `ROVORA_DATA` to a temporary folder so tests do not touch your own chats. For Studio checks, use a disposable place with `rovora-studio verify`.
+
+`tests\window.ps1` does this for every page with a small project, and fails if a step does not work. GitHub Actions runs it on the newest Windows Server and on Server 2022, which stands in for Windows 10.

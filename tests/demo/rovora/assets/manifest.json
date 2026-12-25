@@ -1,0 +1,23 @@
+{
+  "voxelmushroom-2": {
+    "id": "voxelmushroom-2",
+    "name": "VoxelMushroom",
+    "category": "model",
+    "source": "Claude Code",
+    "creator": "",
+    "usageRights": "Made by Claude Code in Blender from your prompt",
+    "sha256": "a3582e1161fd2fbc444499ff1417059ce1cce4e0927e8c7f8a5887454dbb12bf",
+    "width": 0,
+    "height": 0,
+    "format": "glb",
+    "file": "original/voxelmushroom-2.glb",
+    "parent": null,
+    "recipe": "made in Blender",
+    "slice": null,
+    "robloxId": null,
+    "upload": "local",
+    "moderation": "",
+    "studs": 3,
+    "added": 1798120503
+  }
+}
