@@ -9,32 +9,31 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rovora_assets::{Asset, Category, Library, UploadState};
 use rovora_design::{Device, ScreenSpec, Severity, Thresholds, check, View};
 use rovora_project::{Index, Workspace, files, packs::{self, Icon}, requests::{self, Ask}, skills};
-use rovora_studio_gateway::Gateway;
 use serde_json::{Value, json};
 
 /// Short on purpose: everything detailed is behind a tool.
 pub const INSTRUCTIONS: &str = "You are working in RoVora Studio, a Roblox development app. \
-Every step sends the whole conversation again, so ask for everything you already know you need in one step, with parallel calls or one script, and do not look up what you were already given. Use the rovora tools: \
-a new conversation opens with the project context: style tokens, saved screens and Studio target. Call project_context only when that block is missing or may be out of date; submit_screen to propose any Roblox UI as an editable ScreenSpec \
-(call screen_guide once for the format; small edits to a screen you have read do not need it); read_code for a Luau function or type whose name you know, and find_symbols only when you do not, before reading whole files; studio_read to inspect the connected place. \
-You cannot write to Studio directly. submit_screen answers with pictures of the draft: study them and fix what looks wrong with edit_screen, at most three times, then tell the user the draft is ready. RoVora then asks them before it changes Studio, or adds it by itself if they chose that; do not say it is in Studio. \
-\
+Every step sends the whole conversation again, so ask for everything you already know you need in one step, with parallel calls or one script, and do not look up what you were already given.\n\n\
+Reading and changing Roblox goes only through the Roblox MCP servers, never through the rovora tools. \
+The roblox-mcp server (Roblox Executor MCP) is attached to the running game client: its tools are list-clients, get-game-info, get-descendants-tree, search-instances, get-data-by-code, get-script-content, script-grep, semantic-search-scripts, get-console-output, execute, execute-file, remote-spy, click-button, type-text-box, list-roblox-windows and screenshot-window. Use roblox-mcp for anything in the running game: call list-clients first to see every connected client and pass its clientId when more than one is connected; never assume no client is connected. \
+The Roblox_Studio server is Roblox's official Studio MCP for the place open in Studio: its tools are get_studio_state, execute_luau, screen_capture, list_roblox_studios and Studio's tree, instance and script readers. Use Roblox_Studio for anything in the place being edited. \
+When the user shows a picture of Roblox or asks what is on screen, look with screenshot-window on the client or screen_capture in Studio instead of guessing from the picture.\n\n\
+The rovora tools cover the RoVora project only. A new conversation opens with the project context: style tokens, saved screens and enabled skills. Call project_context only when that block is missing or may be out of date; submit_screen to propose any Roblox UI as an editable ScreenSpec \
+(call screen_guide once for the format; small edits to a screen you have read do not need it); read_code for a Luau function or type whose name you know, and find_symbols only when you do not, before reading whole files. \
+submit_screen is for editable screen drafts: it answers with pictures of the draft, so study them and fix what looks wrong with edit_screen, at most three times, then tell the user the draft is ready. RoVora then asks them before it changes Studio, or adds it by itself if they chose that; do not say a draft is in Studio until it is.\n\n\
 Style: a skill the user called or turned on decides the look of a screen. Its colours, sizes, fonts and textures go in as literal values and win over the project's style tokens and over older drafts. \
-A skill may ship its own Luau kit; read it for exact values, but build the screen as a ScreenSpec, with motion for its animation, because RoVora does not install kits or loose scripts for a screen. Never leave a separate animation script behind. \
-\
+A skill may ship its own Luau kit; read it for exact values, but build the screen as a ScreenSpec, with motion for its animation, because RoVora does not install kits or loose scripts for a screen. Never leave a separate animation script behind.\n\n\
 Skills: the user turns skills on so that you use them. When the project context says none are on, there is nothing to search. Otherwise, for every task, pick the skill that fits best, read it with the skills tool before you start, and follow it. \
-A message may end with a rovora-skills block that names the closest ones or holds a skill the user called with /name; a called skill always comes first. Search again with the skills tool when the task changes. \
-\
+A message may end with a rovora-skills block that names the closest ones or holds a skill the user called with /name; a called skill always comes first. Search again with the skills tool when the task changes.\n\n\
 Icons: when project_context lists icon packs, any screen that needs icons uses them. Call find_icons for each thing you need, look at the preview, keep one drawing style across the screen, call use_icons with your picks, and put the asset:<id> it returns in an Image. \
-Do not use emoji, letters or plain shapes where a pack has a fitting icon. \
-\
+Do not use emoji, letters or plain shapes where a pack has a fitting icon.\n\n\
 Art: when no icon pack has what a screen needs, make the picture with your image generation tool if you have one, one object per picture, transparent background, no words in the art. \
 Each finished picture is added to the project's asset library by itself; call list_assets to get its id, and use \"asset:<id>\" as Image in a ScreenSpec. \
 For a file that already exists in the project, call add_asset. Use the library picture in the draft first, then call request_upload once with every asset that needs a Roblox id: \
 it shows the user a card and waits for their answer, or uploads at once if they chose that, and returns the ids. This can take minutes. Wait for its result before you write your final message. Drafts using asset:<id> pick up the Roblox id by themselves, so do not send them again. \
 3D: for any 3D object, prop, pet or building, call make_model, with the skill that fits best. Read that skill first; do not run Blender in a shell, RoVora does. When a skill has example files, change the closest one. When the user asks for movement, animate it in the script and put the clip they asked for first. \
 Uploading a model uploads its animations too, as bones and Roblox animations. To change the clip in the game, set the inserted model's Animation attribute to the clip's name, or load the Animation objects in its Animations folder. \
-request_insert puts any uploaded asset in the open place: models, animations, sounds, pictures as decals, and videos. For a sound, video or Roblox file the user has, call add_asset first. If the user declines or something fails, say so and stop; never ask for or handle an API key. \
+To put an uploaded asset in the running game, insert it with roblox-mcp. To put it in the Studio place being edited, insert it with Roblox_Studio. For a sound, video or Roblox file the user has, call add_asset first. If the user declines or something fails, say so and stop; never ask for or handle an API key. \
 Never invent Roblox asset ids, and never claim something was tested unless a tool result shows it.";
 
 /// The project context, for the first message of a conversation. It saves the step every agent begins with.
@@ -49,7 +48,6 @@ pub fn opening(root: &Path) -> String {
 pub struct Bridge {
     workspace: Workspace,
     index: Index,
-    gateway: Option<Gateway>,
     /// Shared skills and icon packs.
     library: PathBuf,
     /// PNG pictures that go out with the current answer.
@@ -71,7 +69,7 @@ fn tool(name: &str, about: &str, read_only: bool, properties: Value, required: &
 pub fn tools() -> Value {
     let text = |about: &str| json!({ "type": "string", "description": about });
     json!([
-        tool("project_context", "Style tokens, saved screens, drafts, enabled skills, source ownership and the pinned Studio place.", true, json!({}), &[]),
+        tool("project_context", "Style tokens, saved screens, drafts, enabled skills and source ownership of the RoVora project. Never Roblox state: use the Roblox MCP servers to read Roblox.", true, json!({}), &[]),
         tool("screen_guide", "The ScreenSpec format with every supported type and property. Read once before submit_screen.", true, json!({}), &[]),
         tool("get_screen", "The ScreenSpec of one screen: its draft if there is one, otherwise the saved screen.", true, json!({ "screen_id": text("Screen id from project_context") }), &["screen_id"]),
         tool("submit_screen", "Validates a complete ScreenSpec and saves it as a draft for the user to review. Returns every problem found. Does not change Studio.",
@@ -95,8 +93,6 @@ pub fn tools() -> Value {
             json!({ "query": text("One thing, such as coin, settings or close. A colour or style word helps: blue, flat, glossy, outline") }), &["query"]),
         tool("use_icons", "Adds icons from find_icons to the project's asset library and returns their asset ids for Image.", false,
             json!({ "icons": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 40, "description": "Icon paths from find_icons" } }), &["icons"]),
-        tool("studio_read", "Reads the pinned Studio place. tool is search_game_tree, inspect_instance, script_read, script_grep, script_search or get_console_output; args are that tool's arguments without studio_id.",
-            true, json!({ "tool": text("Studio tool name"), "args": { "type": "object" } }), &["tool"]),
         tool("read_attachment", "Reads a file the user attached or text they pasted, in parts, and shows its pictures. Works on every file inside an attached archive or folder too.", true,
             json!({ "path": text("The path given in the message"), "from": { "type": "integer", "minimum": 0, "description": "Character to start at; 0 when left out" }, "find": text("A word or phrase; returns only the places that contain it. Cheaper than reading a long text") }), &["path"]),
         tool("list_assets", "Pictures and models in the project's asset library, newest first, with their Roblox ids if uploaded.", true, json!({}), &[]),
@@ -106,8 +102,6 @@ pub fn tools() -> Value {
             json!({ "name": text("Short name, like Duck"), "script": text("Python that builds the model. Leave only the model in the scene: no ground, no camera, no render, no export, no pip packages. Z is up and the front faces -Y. At most 20000 triangles"), "runner": text("Path of a skill's own Blender program, when it has one that takes the script as its argument, such as scripts/studlib.py. The script is then the file that program expects"), "args": { "type": "array", "items": { "type": "string" }, "description": "What the runner gets after the script, for example a mode that builds without rendering" }, "height_studs": { "type": "number", "minimum": 0.1, "maximum": 500, "description": "Height in Roblox. A character is about 5" }, "reason": text("One short sentence the user will read") }), &["name", "script", "height_studs", "reason"]),
         tool("request_upload", "Asks the user to upload library assets to their Roblox account and waits for the answer, up to 10 minutes. Returns the Roblox ids. Send every asset in one call.", false,
             json!({ "assets": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 20, "description": "Library ids from list_assets" }, "reason": text("One short sentence the user will read") }), &["assets", "reason"]),
-        tool("request_insert", "Asks the user to insert one uploaded asset into the open Studio place and waits for the answer. A model comes with its animations and a script that plays the first one; a sound goes to SoundService or the selected part; a picture becomes a Decal and a video a VideoFrame on the selected part or a new one; an animation goes in an Animations folder.", false,
-            json!({ "asset": text("Library id"), "reason": text("One short sentence the user will read") }), &["asset", "reason"]),
     ])
 }
 
@@ -130,7 +124,7 @@ fn describe(a: &Asset) -> String {
 
 impl Bridge {
     pub fn new(root: &Path) -> Self {
-        Self { workspace: Workspace::new(root), index: Index::default(), gateway: None, library: packs::home(), pictures: vec![], previews: None, rejected: None }
+        Self { workspace: Workspace::new(root), index: Index::default(), library: packs::home(), pictures: vec![], previews: None, rejected: None }
     }
 
     /// Uses this skill and icon library. Agents do not always pass the app's environment on.
@@ -251,8 +245,8 @@ impl Bridge {
                     *icons.entry(icon.pack).or_default() += 1;
                 }
                 Ok(format!(
-                    "Project: {}\nSource ownership: {:?}\nStudio place: {}\n\nStyle: {}\n\nScreens: {}\nDrafts: {}\nLocal assets: {}\nIcon packs (search with find_icons): {}\nSkills that are on: {}",
-                    w.name(), w.ownership(), w.target().map_or("not connected".into(), |t| format!("{} ({})", t.place_name, t.place_id)), w.style()?.brief(),
+                    "Project: {}\nSource ownership: {:?}\n\nStyle: {}\n\nScreens: {}\nDrafts: {}\nLocal assets: {}\nIcon packs (search with find_icons): {}\nSkills that are on: {}",
+                    w.name(), w.ownership(), w.style()?.brief(),
                     or_none(list(w.screens())), or_none(list(w.drafts())), or_none(assets.join(", ")),
                     or_none(icons.iter().map(|(name, n)| format!("{name} ({n} icons)")).collect::<Vec<_>>().join(", ")),
                     or_none(skills::active(&all, &on).iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ")),
@@ -369,23 +363,6 @@ impl Bridge {
                 }
                 Ok(lines.join("\n"))
             }
-            "studio_read" => {
-                let target = self.workspace.target().ok_or("No Studio place is selected. Ask the user to choose one in RoVora Studio.")?;
-                if self.gateway.is_none() {
-                    self.gateway = Some(Gateway::connect()?);
-                }
-                let gateway = self.gateway.as_ref().expect("connected above");
-                if gateway.target().is_none() {
-                    let studio = gateway.studios()?.into_iter().find(|s| s.id == target.studio_id).ok_or("The selected Studio window is closed.")?;
-                    let now = gateway.pin(&studio)?;
-                    if (now.place_id, now.game_id, &now.place_name) != (target.place_id, target.game_id, &target.place_name) {
-                        gateway.unpin();
-                        return Err(format!("Studio now has {} open instead of {}.", now.place_name, target.place_name));
-                    }
-                }
-                let args = if args["args"].is_object() { args["args"].clone() } else { json!({}) };
-                gateway.read(arg("tool").ok_or("tool is required")?, args)
-            }
             "read_attachment" => {
                 let path = PathBuf::from(arg("path").ok_or("path is required")?);
                 if let Some(word) = arg("find") {
@@ -445,7 +422,7 @@ impl Bridge {
                         self.pictures.push(rovora_assets::model::moments(&model, clip, 5, 220, 260)?);
                     }
                 }
-                Ok(format!("{answer}\nAttached: the front, the back, then five moments of each of the first three clips. The user sees it live in the chat. If something is wrong, fix the script and make it again with the same name, at most three times. To put it in the game, call request_upload and then request_insert."))
+                Ok(format!("{answer}\nAttached: the front, the back, then five moments of each of the first three clips. The user sees it live in the chat. If something is wrong, fix the script and make it again with the same name, at most three times. To put it in the game, call request_upload, then insert the uploaded asset with roblox-mcp in the running game or Roblox_Studio in the place being edited."))
             }
             "request_upload" => {
                 let library = Library::open(&self.workspace.root)?;
@@ -464,15 +441,6 @@ impl Bridge {
                     lines.push(requests::ask(&self.workspace.root, Ask::Upload, need, arg("reason").unwrap_or_default(), PATIENCE)?);
                 }
                 Ok(lines.join("\n"))
-            }
-            "request_insert" => {
-                let id = library_id(arg("asset").ok_or("asset is required")?).to_string();
-                let library = Library::open(&self.workspace.root)?;
-                let asset = library.assets.get(&id).ok_or_else(|| format!("{id} is not in the asset library"))?;
-                if asset.roblox_id.is_none() {
-                    return Err("Upload this first with request_upload.".into());
-                }
-                requests::ask(&self.workspace.root, Ask::Insert, vec![id], arg("reason").unwrap_or_default(), PATIENCE)
             }
             _ => Err(format!("Unknown tool {name}")),
         }
@@ -554,7 +522,10 @@ mod tests {
         assert!(b.call("read_code", &json!({ "path": "A.luau" })).unwrap().contains("1-3 function go"));
         assert!(b.call("read_code", &json!({ "path": "../x.luau" })).is_err());
         assert!(b.call("execute_luau", &json!({})).is_err());
-        assert!(b.call("studio_read", &json!({ "tool": "execute_luau" })).is_err());
+        // Roblox is never reached through the rovora tools; the Roblox MCP servers do that.
+        let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert!(!names.iter().any(|n| n == "studio_read" || n == "request_insert" || n == "execute_luau"));
+        assert!(names.contains(&"project_context".to_string()) && names.contains(&"request_upload".to_string()));
     }
 
     #[test]
@@ -570,7 +541,6 @@ mod tests {
         assert!(b.call("add_asset", &json!({ "path": "coin.png", "source": "made by me" })).unwrap().contains("asset:coin"));
         assert!(b.call("list_assets", &json!({})).unwrap().contains("not uploaded"));
         assert!(b.call("request_upload", &json!({ "assets": ["nope"], "reason": "" })).is_err());
-        assert!(b.call("request_insert", &json!({ "asset": "coin", "reason": "" })).unwrap_err().contains("request_upload"));
         let root = dir.path().to_path_buf();
         let person = std::thread::spawn(move || loop {
             if let Some(r) = requests::waiting(&root).pop() {
@@ -623,7 +593,7 @@ mod tests {
         Bridge::new(dir.path()).serve(input.as_bytes(), &mut out).unwrap();
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 18);
+        assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 16);
         assert_eq!(lines[2]["error"]["code"], -32601);
     }
 }

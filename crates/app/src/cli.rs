@@ -17,7 +17,7 @@ const HELP: &str = "RoVora Studio
   rovora-studio mcp --project <folder>   Serve RoVora's tools to an agent over stdio
   rovora-studio add <pack> [<pack>...]    Add skills and icon packs from .zip, .skill or folders, turned on
   rovora-studio doctor                   Check providers and Studio
-  rovora-studio ask --project <folder> --provider codex|claude [--model M] [--effort E] [--attach <file>]... [--paste <text file>] <prompt>
+  rovora-studio ask --project <folder> --provider codex|claude|opencode [--model M] [--effort E] [--attach <file>]... [--paste <text file>] <prompt>
   rovora-studio render --project <folder> --screen <id> --out <folder> [--device <name or 1280x720>] [--time <seconds>]
                                          Draw a screen or draft on every device, or on one
   rovora-studio verify --project <folder> [--studio <window name>] [--place <file.rbxlx>] [--screen <id>] [--out <folder>]
@@ -100,7 +100,7 @@ fn doctor() -> Result<(), String> {
 }
 
 fn ask(project: &Path, args: &[String]) -> Result<(), String> {
-    let provider = option(args, "--provider").and_then(Provider::from_key).ok_or("--provider must be codex or claude")?;
+    let provider = option(args, "--provider").and_then(Provider::from_key).ok_or("--provider must be codex, claude or opencode")?;
     let prompt = args.last().filter(|p| !p.starts_with("--") && args.len() > 5).ok_or("Add a prompt at the end")?;
     let library = packs::home();
     let (all, on) = (skills::discover(&skills::roots(Some(project), &library)), Workspace::new(project).enabled_skills(&library));
@@ -124,11 +124,16 @@ fn ask(project: &Path, args: &[String]) -> Result<(), String> {
     };
     let (agent, events) = Agent::connect(config)?;
     let started = Instant::now();
+    // OpenCode re-announces its models whenever the catalog changes; the turn is sent once.
+    let mut sent = false;
     while let Ok(event) = events.recv_blocking() {
         match event {
             AgentEvent::Ready { version, billing, .. } => {
                 println!("[{:.1}s] ready {version} · {billing}", started.elapsed().as_secs_f32());
-                agent.turn(Turn { text: prompt.clone(), images: images.clone(), model: option(args, "--model").map(Into::into), effort: option(args, "--effort").map(Into::into), compact: false });
+                if !sent {
+                    sent = true;
+                    agent.turn(Turn { text: prompt.clone(), images: images.clone(), model: option(args, "--model").map(Into::into), effort: option(args, "--effort").map(Into::into), compact: false });
+                }
             }
             AgentEvent::PermissionRequested { request_id, title, detail, .. } => {
                 // Headless runs may use RoVora's own draft tools and nothing else.

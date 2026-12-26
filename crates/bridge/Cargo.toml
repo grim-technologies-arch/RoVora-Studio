@@ -13,7 +13,6 @@ rovora-contracts.workspace = true
 rovora-design.workspace = true
 rovora-render.workspace = true
 rovora-project.workspace = true
-rovora-studio-gateway.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

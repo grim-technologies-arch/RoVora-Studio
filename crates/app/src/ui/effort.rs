@@ -78,6 +78,7 @@ pub fn color(t: f32, provider: Provider) -> u32 {
     let ramp: [u32; 5] = match provider {
         Provider::Claude => [0xBDB7B2, 0xD6B39F, 0xE3A283, 0xE08A68, 0xD97757],
         Provider::Codex => [0xA9B4C6, 0x9CC0F2, 0x74A9FA, 0x4F8DFB, 0x2F6BFF],
+        Provider::Opencode => [0xA6A3C4, 0x9C93E8, 0x8A7DF0, 0x7765EE, 0x6950E8],
     };
     let x = t.clamp(0.0, 1.0) * (ramp.len() - 1) as f32;
     let i = (x as usize).min(ramp.len() - 2);
@@ -89,6 +90,7 @@ fn flow(t: f32, provider: Provider) -> u32 {
     let loop_: [u32; 4] = match provider {
         Provider::Claude => [0xD97757, 0xEDA17E, 0xF5D3BC, 0xC6613F],
         Provider::Codex => [0x2F6BFF, 0x6AA5FF, 0xC4DEFF, 0x3D55E8],
+        Provider::Opencode => [0x6950E8, 0x8A7DF0, 0xB3AAF8, 0x5540D8],
     };
     let x = t.rem_euclid(1.0) * loop_.len() as f32;
     let i = x as usize % loop_.len();

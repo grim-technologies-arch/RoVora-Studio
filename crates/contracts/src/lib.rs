@@ -8,15 +8,17 @@ use serde_json::Value;
 pub enum Provider {
     Codex,
     Claude,
+    Opencode,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Codex, Provider::Claude];
+    pub const ALL: [Provider; 3] = [Provider::Codex, Provider::Claude, Provider::Opencode];
 
     pub fn label(self) -> &'static str {
         match self {
             Provider::Codex => "Codex",
             Provider::Claude => "Claude Code",
+            Provider::Opencode => "OpenCode",
         }
     }
 
@@ -24,6 +26,7 @@ impl Provider {
         match self {
             Provider::Codex => "codex",
             Provider::Claude => "claude",
+            Provider::Opencode => "opencode",
         }
     }
 
@@ -42,6 +45,9 @@ pub struct ModelInfo {
     /// Ordered from least to most reasoning. Empty when the model has no effort control.
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
+    /// Whether the model can reason before answering, even without selectable effort levels.
+    #[serde(default)]
+    pub reasoning: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

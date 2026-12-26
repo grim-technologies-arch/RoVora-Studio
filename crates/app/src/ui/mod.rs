@@ -18,7 +18,7 @@ mod theme;
 mod viewer;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -165,6 +165,8 @@ pub struct Chat {
     next: Option<Provider>,
     /// The user chose to send everything to the new model instead of a summary.
     whole: bool,
+    /// Messages typed while the agent was working; each is sent when the current turn settles.
+    pub queued: VecDeque<(String, Vec<rovora_attach::Attachment>)>,
     /// Counts agents, so that words from a replaced one are ignored.
     run: u64,
     /// The skills this conversation has already been told are on.
@@ -191,7 +193,7 @@ pub struct ProviderState {
 
 impl ProviderState {
     pub fn ready(&self, provider: Provider) -> bool {
-        self.install.is_some() && !self.models.is_empty() && !self.account.starts_with("Not signed in") && (provider == Provider::Codex || self.claude.as_ref().is_some_and(|c| c.embedded))
+        self.install.is_some() && !self.models.is_empty() && !self.account.starts_with("Not signed in") && (provider != Provider::Claude || self.claude.as_ref().is_some_and(|c| c.embedded))
     }
 }
 
@@ -386,6 +388,28 @@ impl Studio {
         this.watch_cloud(cx);
         this.fill_group(cx);
         this.connect_studio(false, cx);
+        // OpenCode can add or remove models at any time; the catalog watcher pushes each change
+        // so the model menu stays current even with no chat open.
+        let (model_tx, model_rx) = async_channel::unbounded();
+        rovora_agents::watch_opencode_models(model_tx);
+        cx.spawn(async move |this, cx| {
+            while let Ok(models) = model_rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    let changed = match this.providers.get_mut(&Provider::Opencode) {
+                        Some(state) if !models.is_empty() && state.models != models => {
+                            state.models = models;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if changed {
+                        this.sync_motion();
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         this.focus.focus(window, cx);
         this
     }

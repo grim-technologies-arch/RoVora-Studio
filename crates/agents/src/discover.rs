@@ -15,8 +15,12 @@ pub struct Install {
 fn version(path: &Path) -> Option<String> {
     let output = rovora_process::command(path).arg("--version").output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let word = text.split_whitespace().find(|w| w.starts_with(|c: char| c.is_ascii_digit()))?;
-    output.status.success().then(|| word.to_string())
+    // Some tools print "opencode v2.6.2"; the leading v is not part of the number.
+    let word = text.split_whitespace().find_map(|w| {
+        let w = w.strip_prefix('v').unwrap_or(w);
+        w.starts_with(|c: char| c.is_ascii_digit()).then(|| w.to_string())
+    })?;
+    output.status.success().then_some(word)
 }
 
 /// The newest match for a path whose `*` segments may be anything.
@@ -51,11 +55,42 @@ pub fn find(provider: Provider, chosen: Option<&Path>) -> Option<Install> {
     if let Some(path) = chosen {
         return make(path.to_path_buf(), "Chosen in settings");
     }
-    if let Some(found) = rovora_process::on_path(provider.key()).and_then(|p| make(p, "PATH")) {
+    if provider == Provider::Opencode {
+        // The sidecar is named opencode-cli, not opencode; it goes first so the plain TUI
+        // binary on PATH does not shadow it.
+        for name in ["opencode-cli", "opencode-cli.exe", "opencode", "opencode.exe"] {
+            if let Some(found) = rovora_process::on_path(name).and_then(|p| make(p, "PATH")) {
+                return Some(found);
+            }
+        }
+    } else if let Some(found) = rovora_process::on_path(provider.key()).and_then(|p| make(p, "PATH")) {
         return Some(found);
     }
     let home = std::env::home_dir()?;
     match provider {
+        Provider::Opencode => {
+            let file = if cfg!(windows) { "opencode-cli.exe" } else { "opencode-cli" };
+            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join(".local").join("share"));
+            let rune = local.join("Programs").join("OpenCode Infinite Rune").join(file);
+            if rune.is_file() {
+                return make(rune, "OpenCode Infinite Rune");
+            }
+            let staged = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_else(|| home.join(".config").into())).join("rune-opencode").join("cli");
+            if let Some(found) = newest(&["*", file], staged) {
+                return make(found, "OpenCode Infinite");
+            }
+            let npm = home.join(".npm-global").join("bin").join(file);
+            if npm.is_file() {
+                return make(npm, "npm global");
+            }
+            if cfg!(windows) {
+                let installed = local.join("Programs").join("opencode").join(file);
+                if installed.is_file() {
+                    return make(installed, "OpenCode install");
+                }
+            }
+            None
+        }
         Provider::Codex => codex_app().and_then(|p| make(p, "Codex desktop app")),
         Provider::Claude => {
             let file = if cfg!(windows) { "claude.exe" } else { "claude" };

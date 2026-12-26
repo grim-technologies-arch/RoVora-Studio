@@ -94,7 +94,15 @@ const NEW_CONSOLE: u32 = 0x10;
 const UNUSED: &str = "CronCreate,CronDelete,CronList,EnterWorktree,ExitWorktree,ListAgents,McpTaskCheck,NotebookEdit,PushNotification,RemoteTrigger,ReportFindings,SavePlugin,ScheduleWakeup,SendMessage,Skill";
 
 fn mcp_config(tools: &Tools) -> String {
-    json!({ "mcpServers": { "rovora": { "command": tools.command, "args": tools.args } } }).to_string()
+    let mut servers = serde_json::Map::new();
+    servers.insert("rovora".into(), json!({ "command": tools.command, "args": tools.args }));
+    if let Some((command, args)) = crate::roblox_mcp() {
+        servers.insert("Roblox_Studio".into(), json!({ "command": command, "args": args }));
+    }
+    if let Some((command, args)) = crate::executor_mcp() {
+        servers.insert("roblox-mcp".into(), json!({ "command": command, "args": args }));
+    }
+    json!({ "mcpServers": servers }).to_string()
 }
 
 pub(crate) fn command(config: &Config, model: Option<&str>, effort: Option<&str>, resume: Option<&str>) -> Command {
@@ -115,7 +123,16 @@ pub(crate) fn command(config: &Config, model: Option<&str>, effort: Option<&str>
     }
     if let Some(tools) = &config.tools {
         // RoVora's own tools read, draft or ask. Uploads and inserts still wait for the user's answer in the app.
-        c.args(["--allowedTools", "mcp__rovora", "--mcp-config", &mcp_config(tools)]).env("MCP_TOOL_TIMEOUT", (crate::TOOL_PATIENCE * 1000).to_string());
+        // The official Roblox Studio tools act in the open place at once, so they are allowed while attached.
+        let config_json = mcp_config(tools);
+        c.arg("--allowedTools").arg("mcp__rovora");
+        if crate::roblox_mcp().is_some() {
+            c.arg("mcp__Roblox_Studio");
+        }
+        if crate::executor_mcp().is_some() {
+            c.arg("mcp__roblox-mcp");
+        }
+        c.arg("--mcp-config").arg(&config_json).env("MCP_TOOL_TIMEOUT", (crate::TOOL_PATIENCE * 1000).to_string());
     }
     // Reading here needs no approval. Changing anything still does.
     for folder in config.folders.iter().filter(|f| f.is_dir()) {
@@ -333,12 +350,14 @@ fn models(listed: &[Value]) -> Vec<ModelInfo> {
             let (id, about) = (text_at(m, "/value"), text_at(m, "/description"));
             // Without a twin, the description still starts with the name: "Opus 5.6 · For complex work".
             let named = about.split_once(" · ").filter(|_| id == "default");
+            let efforts: Vec<String> = m["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|e| Some(e.as_str()?.to_string())).collect();
             ModelInfo {
                 id: id.into(),
                 name: named.map_or(text_at(m, "/displayName"), |(name, _)| name).into(),
                 description: named.map_or(about, |(_, rest)| rest).into(),
                 is_default: id == twin.unwrap_or("default"),
-                efforts: m["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|e| Some(e.as_str()?.to_string())).collect(),
+                reasoning: !efforts.is_empty(),
+                efforts,
                 default_effort: None,
             }
         })

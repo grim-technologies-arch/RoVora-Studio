@@ -52,6 +52,7 @@ pub struct Pages {
     skill_filter: Entity<InputState>,
     codex_path: Entity<InputState>,
     claude_path: Entity<InputState>,
+    opencode_path: Entity<InputState>,
     pub(super) compact_at: Entity<InputState>,
     /// "Custom" is chosen, even while its size is also one of the fixed ones.
     pub(super) compact_custom: bool,
@@ -68,6 +69,7 @@ impl Pages {
         let skill_filter = input("Search skills", cx);
         let codex_path = input("Found automatically", cx);
         let claude_path = input("Found automatically", cx);
+        let opencode_path = input("Found automatically", cx);
         let compact_at = input("Such as 250k", cx);
         let redraw = |i: &Entity<InputState>, cx: &mut Context<Studio>| cx.subscribe(i, |_: &mut Studio, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { cx.notify() });
         let mut subscriptions = vec![redraw(&rights, cx), redraw(&file_filter, cx), redraw(&skill_filter, cx)];
@@ -89,7 +91,7 @@ impl Pages {
                 this.set_compact_size(&text, matches!(e, InputEvent::PressEnter { .. }), cx);
             }
         }));
-        for (provider, state) in [(Provider::Codex, &codex_path), (Provider::Claude, &claude_path)] {
+        for (provider, state) in [(Provider::Codex, &codex_path), (Provider::Claude, &claude_path), (Provider::Opencode, &opencode_path)] {
             subscriptions.push(cx.subscribe(state, move |this: &mut Studio, i, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::PressEnter { .. }) {
                     let text = i.read(cx).value().trim().to_string();
@@ -103,7 +105,7 @@ impl Pages {
             stage_focus: cx.focus_handle(), ticking: false, asset: None, inspection: None, rights, roblox_id, borders,
             files: vec![], file_filter, file: None, file_time: None, code_saved: None, code_dirty: false,
             tree: BTreeMap::new(), classes: Default::default(), at: None, details: None, console: None, capture: None, playing: false, git: Ok(vec![]), diff: None, runs: vec![],
-            results: vec![], steps: vec![], result_of: None, skill_filter, codex_path, claude_path, compact_at, compact_custom: false, _subscriptions: subscriptions,
+            results: vec![], steps: vec![], result_of: None, skill_filter, codex_path, claude_path, opencode_path, compact_at, compact_custom: false, _subscriptions: subscriptions,
         }
     }
 
@@ -1105,7 +1107,7 @@ impl Studio {
                 let blank = ProviderState::default();
                 let s = self.providers.get(&p).unwrap_or(&blank);
                 let (tint, status) = if s.checking { (FAINT, "Checking".to_string()) } else if let Some(e) = &s.error { (BAD, e.clone()) } else if s.ready(p) { (GOOD, format!("{} · {}", s.account, s.billing)) } else { (WARN, format!("{} · {}", s.account, s.billing)) };
-                let path = if p == Provider::Codex { &self.pages.codex_path } else { &self.pages.claude_path };
+                let path = match p { Provider::Codex => &self.pages.codex_path, Provider::Claude => &self.pages.claude_path, Provider::Opencode => &self.pages.opencode_path };
                 v_flex()
                     .p(px(14.0))
                     .gap(px(10.0))

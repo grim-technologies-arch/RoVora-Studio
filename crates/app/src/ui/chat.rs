@@ -131,7 +131,7 @@ impl Studio {
                     _ => {}
                 }
             }
-            self.chats.insert(id, Chat { session, items, agent: None, started_with: None, busy: None, compacting: false, usage: None, tool_clock: Default::default(), waiting: None, told: None, next: None, whole: false, run: 0 });
+            self.chats.insert(id, Chat { session, items, agent: None, started_with: None, busy: None, compacting: false, usage: None, tool_clock: Default::default(), waiting: None, told: None, next: None, whole: false, queued: Default::default(), run: 0 });
         }
         self.active = Some(id);
         self.page = Page::Chat;
@@ -270,10 +270,10 @@ impl Studio {
         if files.is_empty() && let Some(command) = super::compact::command(&text) {
             return if self.slash_command(command, &text, cx) { Ok(()) } else { Err((text, files)) };
         }
-        let Some(project) = self.project.clone() else {
+        if self.project.is_none() {
             self.toast("Open a project first", true, cx);
             return Err((text, files));
-        };
+        }
         let provider = self.provider();
         if !self.providers.get(&provider).is_some_and(|p| p.ready(provider)) {
             self.toast(format!("{} is not ready. Check Settings.", provider.label()), true, cx);
@@ -294,13 +294,32 @@ impl Studio {
                 };
                 self.sessions = self.store.lock().unwrap().sessions(&key).unwrap_or_default();
                 let Some(session) = self.sessions.iter().find(|s| s.id == id).cloned() else { return Err((text, files)) };
-                self.chats.insert(id, Chat { session, items: vec![], agent: None, started_with: None, busy: None, compacting: false, usage: None, tool_clock: Default::default(), waiting: None, told: None, next: None, whole: false, run: 0 });
+                self.chats.insert(id, Chat { session, items: vec![], agent: None, started_with: None, busy: None, compacting: false, usage: None, tool_clock: Default::default(), waiting: None, told: None, next: None, whole: false, queued: Default::default(), run: 0 });
                 self.active = Some(id);
                 id
             }
         };
-        if self.chats.get(&id).is_some_and(|c| c.busy.is_some()) {
-            self.toast("Wait for this turn to finish, or stop it first", true, cx);
+        // Queued while the agent works: it shows as pending and goes out as soon as the
+        // current turn settles, so it lands in the transcript in the right place.
+        if let Some(chat) = self.chats.get_mut(&id).filter(|c| c.busy.is_some()) {
+            chat.queued.push_back((text, files));
+            self.chat_scroll.scroll_to_bottom();
+            cx.notify();
+            return Ok(());
+        }
+        self.begin_turn(id, text, files, true, cx)
+    }
+
+    /// Sends a message to a chat that is not busy. `echo` adds the user's bubble when a queued
+    /// message finally starts its turn.
+    fn begin_turn(&mut self, id: i64, text: String, files: Vec<Attachment>, echo: bool, cx: &mut Context<Self>) -> Result<(), (String, Vec<Attachment>)> {
+        let Some(project) = self.project.clone() else {
+            self.toast("Open a project first", true, cx);
+            return Err((text, files));
+        };
+        let provider = self.provider();
+        if !self.providers.get(&provider).is_some_and(|p| p.ready(provider)) {
+            self.toast(format!("{} is not ready. Check Settings.", provider.label()), true, cx);
             return Err((text, files));
         }
         let step = self.next_move(id);
@@ -340,7 +359,9 @@ impl Studio {
             chat.agent = None;
         }
         (chat.next, chat.whole) = (None, false);
-        chat.items.push(Item::User { text, files });
+        if echo {
+            chat.items.push(Item::User { text, files });
+        }
         chat.busy = Some(Instant::now());
         chat.told = Some(self.enabled_skills.clone());
         (chat.session.model, chat.session.effort) = (turn.model.clone(), turn.effort.clone());
@@ -408,6 +429,7 @@ impl Studio {
                     chat.waiting = None;
                     chat.compacting = false;
                     chat.items.push(Item::Notice { text: e, bad: true });
+                    this.drain_queue(id, cx);
                 }
             }
         });
@@ -415,8 +437,7 @@ impl Studio {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        let busy = self.active.and_then(|id| self.chats.get(&id)).is_some_and(|c| c.busy.is_some());
-        if (text.is_empty() && self.attached.is_empty()) || !self.files_ready() || busy || self.project.is_none() {
+        if (text.is_empty() && self.attached.is_empty()) || !self.files_ready() || self.project.is_none() {
             return;
         }
         self.speech.update(cx, |s, cx| s.cancel(cx));
@@ -437,9 +458,20 @@ impl Studio {
         let mut picture = None;
         let mut over = false;
         let mut finished = false;
+        let mut motion = false;
         let Some(chat) = self.chats.get_mut(&id) else { return };
         match event {
-            AgentEvent::Ready { .. } => {
+            AgentEvent::Ready { account, billing, models, .. } => {
+                // Models can change while a chat is open (OpenCode refreshes them live), so the
+                // provider state follows every readiness announcement, not only the first.
+                if let Some(state) = self.providers.get_mut(&chat.session.provider) {
+                    state.account = account;
+                    state.billing = billing;
+                    if !models.is_empty() {
+                        state.models = models;
+                    }
+                }
+                motion = true;
                 if let (Some(agent), Some(turn)) = (&chat.agent, chat.waiting.take()) {
                     agent.turn(turn);
                 }
@@ -538,9 +570,10 @@ impl Studio {
             }
             AgentEvent::TurnCompleted { .. } => {
                 let seconds = chat.busy.take().map_or(0, |t| t.elapsed().as_secs());
-                // A /compact ends with its own line.
+                // A /compact ends with its own line; a queued follow-up starts right after, so
+                // the finished row would land between it and its answer.
                 let asked = chat.items.iter().rev().find_map(|i| if let Item::User { text, .. } = i { Some(super::compact::command(text).is_some()) } else { None }).unwrap_or(false);
-                if !asked {
+                if !asked && chat.queued.is_empty() {
                     chat.items.push(Item::Done { seconds, tokens: chat.usage.as_ref().map_or(0, |u| u.context_tokens) });
                 }
                 chat.compacting = false;
@@ -580,6 +613,7 @@ impl Studio {
         }
         if over {
             self.settle(id);
+            self.drain_queue(id, cx);
         }
         if save {
             self.save_chat(id);
@@ -590,8 +624,25 @@ impl Studio {
         if finished {
             self.queue_drafts(id, cx);
         }
+        if motion {
+            self.sync_motion();
+        }
         if at_bottom && self.active == Some(id) {
             self.chat_scroll.scroll_to_bottom();
+        }
+    }
+
+    /// Sends the next message the user typed while the agent was working, once it is free.
+    fn drain_queue(&mut self, id: i64, cx: &mut Context<Self>) {
+        let next = match self.chats.get_mut(&id) {
+            Some(chat) if chat.busy.is_none() => chat.queued.pop_front(),
+            _ => None,
+        };
+        let Some((text, files)) = next else { return };
+        if let Err((text, files)) = self.begin_turn(id, text, files, true, cx) {
+            if let Some(chat) = self.chats.get_mut(&id) {
+                chat.queued.push_front((text, files));
+            }
         }
     }
 
@@ -702,6 +753,35 @@ impl Studio {
                     .child(if waiting { icon("shield-check", 16.0, hex(WARN, 1.0)).into_any_element() } else if tasking { blocks("tasking", hex(self.accent(), 1.0), cx) } else { lattice("thinking", hex(self.accent(), 1.0), cx) })
                     .child(if waiting { "Waiting for your decision" } else if chat.agent.is_none() { "Starting" } else if chat.compacting { "Compacting the conversation" } else if drawing { "Drawing" } else if tasking { "Working" } else { "Thinking" })
                     .child(div().text_color(faint()).child(format!("{seconds}s")))
+                    .into_any_element(),
+            );
+        }
+        // Follow-ups typed while the agent works wait below the active turn until it settles.
+        for (n, (text, files)) in chat.queued.iter().enumerate() {
+            let key = format!("queued-{id}-{n}");
+            rows.push(
+                v_flex()
+                    .w_full()
+                    .items_end()
+                    .gap(px(4.0))
+                    .when(!files.is_empty(), |d| d.child(self.sent_files(&key, files, cx)))
+                    .when(!text.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .max_w(px(600.0))
+                                .px(px(15.0))
+                                .py(px(10.0))
+                                .rounded(px(18.0))
+                                .rounded_br(px(6.0))
+                                .border_1()
+                                .border_color(veil(0.10))
+                                .bg(veil(0.03))
+                                .text_color(muted())
+                                .text_size(px(14.0))
+                                .child(pick(format!("said-{key}"), text.clone())),
+                        )
+                    })
+                    .child(h_flex().gap(px(5.0)).text_size(px(11.5)).text_color(faint()).child(icon("clock", 12.0, faint())).child("Queued, sends when this turn finishes"))
                     .into_any_element(),
             );
         }
@@ -837,10 +917,13 @@ impl Studio {
 
     fn composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.active.and_then(|id| self.chats.get(&id)).is_some_and(|c| c.busy.is_some());
+        let queued = self.active.and_then(|id| self.chats.get(&id)).map_or(0, |c| c.queued.len());
         let focused = self.composer.focus_handle(cx).is_focused(window);
         // Text set by code raises no change event, so read it here.
         self.composer_text = self.composer.read(cx).value().to_string();
-        let can_send = !busy && (!self.composer_text.trim().is_empty() || !self.attached.is_empty()) && self.files_ready() && self.project.is_some();
+        // While the agent works, a non-empty box sends a follow-up instead of stopping: the
+        // message waits in the queue and goes out as soon as the current turn settles.
+        let can_send = (!self.composer_text.trim().is_empty() || !self.attached.is_empty()) && self.files_ready() && self.project.is_some();
         let provider = self.provider();
         let (model, index, stops) = (self.model().map(|m| m.name.clone()), self.effort_index(), self.model().map_or(0, |m| m.efforts.len()));
         let effort_name = self.model().and_then(|m| m.efforts.get(index)).map(|e| effort::title(e));
@@ -866,6 +949,7 @@ impl Studio {
             .child(icon_button("add", "plus", "Add files and more", popover == Some(Popover::Add), self.toggle_popover(Popover::Add, cx)))
             .child(button("access", Some(access.0), access.1, Kind::Ghost, true, self.toggle_popover(Popover::Access, cx)))
             .child(div().flex_1())
+            .when(queued > 0, |d| d.child(small(format!("{queued} queued")).flex_none()))
             .when_some(usage, |d, u| d.child(self.context_ring(&u, cx)))
             .child(
                 h_flex()
@@ -898,28 +982,54 @@ impl Studio {
                 }))))
             })
             .child({
-                let on = busy || can_send;
                 h_flex()
-                    .id("send")
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(if busy { "Stop" } else { "Send" })
-                    .size(px(32.0))
-                    .ml(px(2.0))
-                    .justify_center()
-                    .rounded_full()
-                    .bg(if on { hex(0xF4F4F5, 1.0) } else { veil(0.08) })
-                    .when(on, |d| d.cursor_pointer().hover(|s| s.bg(hex(0xFFFFFF, 1.0))).active(|s| s.opacity(0.8)))
-                    .child(icon(if busy { "stop" } else { "arrow-up" }, 15.0, if on { hex(0x101012, 1.0) } else { faint() }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if busy {
-                            if let Some(agent) = this.active.and_then(|id| this.chats.get(&id)).and_then(|c| c.agent.as_ref()) {
-                                agent.interrupt();
-                            }
-                        } else {
-                            this.send(window, cx);
-                        }
-                    }))
+                    .gap(px(4.0))
+                    .items_center()
+                    // Stop stays reachable while a busy box holds a follow-up; otherwise the
+                    // arrow queues the text and there would be no way to end the current turn.
+                    .when(busy, |d| {
+                        d.child(
+                            h_flex()
+                                .id("stop")
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Stop")
+                                .size(px(32.0))
+                                .ml(px(2.0))
+                                .justify_center()
+                                .rounded_full()
+                                .bg(veil(0.08))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(veil(0.16)))
+                                .active(|s| s.opacity(0.8))
+                                .child(icon("stop", 15.0, hex(0xF4F4F5, 1.0)))
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    if let Some(agent) = this.active.and_then(|id| this.chats.get(&id)).and_then(|c| c.agent.as_ref()) {
+                                        agent.interrupt();
+                                    }
+                                })),
+                        )
+                    })
+                    .child({
+                        let on = can_send;
+                        h_flex()
+                            .id("send")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(if busy { "Queue message" } else { "Send" })
+                            .size(px(32.0))
+                            .ml(if busy { px(0.0) } else { px(2.0) })
+                            .justify_center()
+                            .rounded_full()
+                            .bg(if on { hex(0xF4F4F5, 1.0) } else { veil(0.08) })
+                            .when(on, |d| d.cursor_pointer().hover(|s| s.bg(hex(0xFFFFFF, 1.0))).active(|s| s.opacity(0.8)))
+                            .child(icon("arrow-up", 15.0, if on { hex(0x101012, 1.0) } else { faint() }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if can_send {
+                                    this.send(window, cx);
+                                }
+                            }))
+                    })
             });
 
         let studio = cx.entity();

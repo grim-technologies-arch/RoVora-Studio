@@ -113,6 +113,15 @@ impl Codex {
         if let Some(tools) = &self.config.tools {
             servers.insert("rovora".into(), json!({ "command": tools.command, "args": tools.args, "tool_timeout_sec": crate::TOOL_PATIENCE }));
         }
+        // The official Roblox Studio MCP server stays on: it is how the agent changes the open
+        // place directly when asked. Any other server from the user's own Codex config stays off.
+        if let Some((command, args)) = crate::roblox_mcp() {
+            servers.insert("Roblox_Studio".into(), json!({ "command": command, "args": args, "tool_timeout_sec": crate::TOOL_PATIENCE }));
+        }
+        // The Roblox Executor MCP reaches the running game client; it stays on as well.
+        if let Some((command, args)) = crate::executor_mcp() {
+            servers.insert("roblox-mcp".into(), json!({ "command": command, "args": args, "tool_timeout_sec": crate::TOOL_PATIENCE }));
+        }
         params["config"] = json!({ "mcp_servers": servers, "plugins": plugins, "features": { "apps": false } });
         // Codex always shortens a conversation that would not fit. It can only be told to do it sooner.
         if let Some(window) = self.config.compact.window.filter(|_| self.config.compact.on) {
@@ -171,13 +180,17 @@ impl Codex {
                 Output { send: vec![request(MODELS, "model/list", json!({}))], events: vec![] }
             }
             (MODELS, error) => {
-                let models = result["data"].as_array().into_iter().flatten().filter(|m| !m["hidden"].as_bool().unwrap_or(false)).map(|m| ModelInfo {
-                    id: text_at(m, "/id").into(),
-                    name: text_at(m, "/displayName").into(),
-                    description: text_at(m, "/description").into(),
-                    is_default: m["isDefault"].as_bool().unwrap_or(false),
-                    efforts: m["supportedReasoningEfforts"].as_array().into_iter().flatten().map(|e| text_at(e, "/reasoningEffort").into()).collect(),
-                    default_effort: m["defaultReasoningEffort"].as_str().map(Into::into),
+                let models = result["data"].as_array().into_iter().flatten().filter(|m| !m["hidden"].as_bool().unwrap_or(false)).map(|m| {
+                    let efforts: Vec<String> = m["supportedReasoningEfforts"].as_array().into_iter().flatten().map(|e| text_at(e, "/reasoningEffort").into()).collect();
+                    ModelInfo {
+                        id: text_at(m, "/id").into(),
+                        name: text_at(m, "/displayName").into(),
+                        description: text_at(m, "/description").into(),
+                        is_default: m["isDefault"].as_bool().unwrap_or(false),
+                        reasoning: !efforts.is_empty(),
+                        efforts,
+                        default_effort: m["defaultReasoningEffort"].as_str().map(Into::into),
+                    }
                 });
                 let ready = AgentEvent::Ready {
                     version: self.config.install.version.clone(), account: self.account.clone(), billing: self.billing.clone(), models: models.collect(),
@@ -505,11 +518,23 @@ mod tests {
         let mut c = codex();
         c.thread = None;
         assert_eq!(c.turn(turn()).send[0]["method"], "config/read");
-        let theirs = json!({ "config": { "mcp_servers": { "Roblox_Studio": { "command": "x" } }, "plugins": { "computer-use": {} } } });
+        let theirs = json!({ "config": { "mcp_servers": { "desktop-tools": { "command": "x" }, "roblox-mcp": { "command": "x" } }, "plugins": { "computer-use": {} } } });
         let out = c.receive(json!({ "id": CONFIG, "result": theirs }));
         assert_eq!(out.send[0]["method"], "thread/start");
-        assert_eq!(out.send[0]["params"]["config"]["mcp_servers"]["Roblox_Studio"]["enabled"], false);
+        assert_eq!(out.send[0]["params"]["config"]["mcp_servers"]["desktop-tools"]["enabled"], false);
         assert_eq!(out.send[0]["params"]["config"]["plugins"]["computer-use"]["enabled"], false);
+        #[cfg(windows)]
+        {
+            let studio = &out.send[0]["params"]["config"]["mcp_servers"]["Roblox_Studio"];
+            assert_eq!(studio["command"], "cmd.exe");
+            assert!(studio["args"].as_array().is_some_and(|a| a.len() == 2));
+            assert!(studio.get("enabled").is_none());
+        }
+        if crate::executor_mcp().is_some() {
+            let exec = &out.send[0]["params"]["config"]["mcp_servers"]["roblox-mcp"];
+            assert!(exec["command"].is_string());
+            assert!(exec.get("enabled").is_none());
+        }
 
         let mut c = codex();
         c.thread = None;

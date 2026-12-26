@@ -7,10 +7,15 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+futures-util = "0.3"
+infinite-core = { path = "../infinite-core" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
 rovora-contracts.workspace = true
 rovora-process.workspace = true
 serde_json.workspace = true
 async-channel.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 
 [target."cfg(windows)".dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
 winreg = "0.55"
