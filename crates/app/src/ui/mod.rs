@@ -11,7 +11,11 @@ mod compact;
 mod effort;
 mod glass;
 mod glide;
+#[cfg(feature = "driver")]
+mod pace;
 mod pages;
+mod pictures;
+mod rows;
 mod shell;
 mod stage;
 mod theme;
@@ -156,6 +160,11 @@ pub struct Chat {
     /// What the running agent was started with; a change means starting it again.
     started_with: Option<(bool, rovora_agents::AutoCompact)>,
     pub busy: Option<Instant>,
+    rows: rows::Rows,
+    /// What the history holds, one mark per row.
+    saved: Vec<u64>,
+    /// When its agent last did something.
+    used: Instant,
     /// The conversation is being shortened right now.
     compacting: bool,
     pub usage: Option<rovora_contracts::Usage>,
@@ -174,6 +183,25 @@ pub struct Chat {
 }
 
 impl Chat {
+    fn new(session: Session, items: Vec<Item>) -> Self {
+        Self {
+            session, items, agent: None, started_with: None, busy: None, rows: Default::default(), saved: vec![], used: Instant::now(), compacting: false, usage: None, tool_clock: Default::default(),
+            waiting: None, told: None, next: None, whole: false, queued: Default::default(), run: 0,
+        }
+    }
+
+    /// Its agent can stop to free memory: nothing is running or open, and the next message starts it
+    /// again where it was. Not after an "Allow this session", which would be forgotten.
+    fn resting(&self) -> bool {
+        const REST: Duration = Duration::from_secs(15 * 60);
+        self.agent.is_some() && self.busy.is_none() && self.queued.is_empty() && self.session.native_id.is_some() && self.used.elapsed() > REST
+            && !self.items.iter().any(|i| match i {
+                Item::Ask { state, .. } => state.open(),
+                Item::Gate { answer, .. } => answer.as_deref().is_none_or(|a| a == "Allowed for this session"),
+                _ => false,
+            })
+    }
+
     /// A tool is running, or a picture is being made.
     fn tasking(&self) -> bool {
         self.items.iter().any(|i| matches!(i, Item::Tool { ok: None, .. } | Item::Picture { asset: None, error: None, .. }))
@@ -244,7 +272,6 @@ pub struct Studio {
     deck_scroll: ScrollHandle,
     speech: Entity<SpeechState>,
     dictated_from: Option<String>,
-    chat_scroll: ScrollHandle,
     /// Set while the middle mouse button scrolls.
     glide: Option<glide::Glide>,
     open_tools: BTreeSet<String>,
@@ -318,6 +345,9 @@ pub fn open(project: Option<PathBuf>) {
             window_min_size: Some(size(px(940.0), px(600.0))),
             titlebar: Some(TitlebarOptions { title: Some("RoVora Studio".into()), appears_transparent: true, traffic_light_position: Some(point(px(14.0), px(14.0))) }),
             window_background: WindowBackgroundAppearance::Blurred,
+            // It is often watched beside Studio, where the library would halve its frame rate. This keeps
+            // 60 or more on every common screen: each refresh at 60 Hz, every second one at 144.
+            inactive_frame_interval: Some(Duration::from_millis(12)),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Studio::new(project, window, cx))).detach_and_log_err(cx);
@@ -369,7 +399,7 @@ impl Studio {
         let mut this = Self {
             store: Arc::new(Mutex::new(store)), page: Page::Home, project: None, projects: vec![], popover: None, popover_closed: None, toasts: vec![], next_id: 0,
             jobs: BTreeMap::new(), providers: BTreeMap::new(), sessions: vec![], chats: BTreeMap::new(), active: None, composer, composer_text: String::new(), attached: vec![],
-            deck: 0, deck_scroll: ScrollHandle::new(), speech, dictated_from: None, chat_scroll: ScrollHandle::new(), glide: None, open_tools: BTreeSet::new(), motion: Default::default(),
+            deck: 0, deck_scroll: ScrollHandle::new(), speech, dictated_from: None, glide: None, open_tools: BTreeSet::new(), motion: Default::default(),
             palette: None, palette_at: 0, style: StyleProfile::default(), screens: vec![], drafts: vec![], design: Default::default(), stage: Default::default(), viewers: Default::default(), library: None,
             cloud: cloud::CloudState::new(window, cx), auto: Default::default(), pages: pages::Pages::new(window, cx), gateway: None, studios: vec![], target: None, studio_error: None, checkpoints: vec![], skills: vec![],
             enabled_skills: vec![], icon_packs: vec![], icon_packs_off: vec![], index: Default::default(), editor, viewer, focus: cx.focus_handle(), fill: vec![], _subscriptions: subscriptions, prefs, glass,

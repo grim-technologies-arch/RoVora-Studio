@@ -153,6 +153,21 @@ pub fn preview(file: &Path, side: u32) -> Result<Vec<u8>, String> {
     encode(&if image.width().max(image.height()) > side { image.thumbnail(side, side) } else { image }.to_rgba8())
 }
 
+/// A picture decoded for a box whose longest side is `side`, never larger than the file.
+pub fn small(file: &Path, side: u32) -> Result<RgbaImage, String> {
+    let mut image = decode(&files::read(file)?)?.into_rgba8();
+    let (w, h) = image.dimensions();
+    let scale = side as f32 / w.max(h).max(1) as f32;
+    if scale >= 1.0 {
+        return Ok(image);
+    }
+    // Clear pixels often hide black, which would show as a dark rim once mixed in.
+    image.pixels_mut().for_each(|p| for i in 0..3 { p[i] = (p[i] as u16 * p[3] as u16 / 255) as u8 });
+    let mut out = image::imageops::thumbnail(&image, ((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
+    out.pixels_mut().filter(|p| p[3] > 0).for_each(|p| for i in 0..3 { p[i] = (p[i] as u16 * 255 / p[3] as u16).min(255) as u8 });
+    Ok(out)
+}
+
 /// Pictures side by side on a mid grey, so light and dark art both show. Unreadable files leave a gap.
 pub fn contact_sheet(files: &[PathBuf], columns: u32, cell: u32) -> Result<Vec<u8>, String> {
     let rows = (files.len() as u32).div_ceil(columns).max(1);

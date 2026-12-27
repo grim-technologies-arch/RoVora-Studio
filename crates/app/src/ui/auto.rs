@@ -175,7 +175,7 @@ impl Studio {
         if let Some(c) = self.chats.get_mut(&chat) {
             c.items.push(Item::Notice { text: text.clone(), bad });
             self.save_chat(chat);
-            self.chat_scroll.scroll_to_bottom();
+            self.to_end(chat);
         }
         if self.active != Some(chat) || self.page != Page::Chat {
             self.toast(text, bad, cx);

@@ -11,7 +11,7 @@ use rovora_project::{Skill, skills};
 
 use crate::handoff;
 
-use super::{Chat, Item, Page, Popover, Studio, cloud::AskState, effort, theme::*};
+use super::{Chat, Item, Page, Popover, Studio, cloud::AskState, effort, rows, theme::*};
 
 /// Something the "/" deck can insert.
 #[derive(Clone)]
@@ -120,7 +120,14 @@ impl Studio {
     pub fn open_chat(&mut self, id: i64, cx: &mut Context<Self>) {
         if !self.chats.contains_key(&id) {
             let Some(session) = self.sessions.iter().find(|s| s.id == id).cloned() else { return };
-            let mut items: Vec<Item> = self.store.lock().unwrap().items(id).unwrap_or_default();
+            let (mut items, whole): (Vec<Item>, bool) = {
+                let store = self.store.lock().unwrap();
+                let items: Vec<Item> = store.items(id).unwrap_or_default();
+                let whole = store.rows(id) == Ok(items.len());
+                (items, whole)
+            };
+            // Rows an older or newer version wrote differently are written again.
+            let saved = if whole { rows::marks(&items) } else { vec![] };
             // An approval left open when the app closed can no longer be answered.
             for item in &mut items {
                 match item {
@@ -131,12 +138,16 @@ impl Studio {
                     _ => {}
                 }
             }
-            self.chats.insert(id, Chat { session, items, agent: None, started_with: None, busy: None, compacting: false, usage: None, tool_clock: Default::default(), waiting: None, told: None, next: None, whole: false, queued: Default::default(), run: 0 });
+            self.chats.insert(id, Chat { saved, ..Chat::new(session, items) });
+        }
+        #[cfg(feature = "driver")]
+        if super::pace::pretend_busy() && let Some(chat) = self.chats.get_mut(&id) {
+            chat.busy = Some(Instant::now());
         }
         self.active = Some(id);
         self.page = Page::Chat;
         self.sync_motion();
-        self.chat_scroll.scroll_to_bottom();
+        self.to_end(id);
         cx.notify();
     }
 
@@ -256,10 +267,21 @@ impl Studio {
         self.fill_composer(text, window, cx);
     }
 
-    pub fn save_chat(&mut self, id: i64) {
+    /// Shows the newest row of a chat.
+    pub fn to_end(&self, id: i64) {
         if let Some(chat) = self.chats.get(&id) {
+            chat.rows.to_end();
+        }
+    }
+
+    pub fn save_chat(&mut self, id: i64) {
+        if let Some(chat) = self.chats.get_mut(&id) {
             let mut store = self.store.lock().unwrap();
-            let _ = store.save_items(id, &chat.items);
+            let marks = rows::marks(&chat.items);
+            let changed: Vec<(usize, &Item)> = marks.iter().zip(&chat.items).enumerate().filter(|(n, (mark, _))| chat.saved.get(*n) != Some(mark)).map(|(n, (_, item))| (n, item)).collect();
+            if store.save_rows(id, &changed, chat.items.len()).is_ok() {
+                chat.saved = marks;
+            }
             let _ = store.update_session(&chat.session);
             self.sessions = store.sessions(&chat.session.project).unwrap_or_default();
         }
@@ -294,7 +316,7 @@ impl Studio {
                 };
                 self.sessions = self.store.lock().unwrap().sessions(&key).unwrap_or_default();
                 let Some(session) = self.sessions.iter().find(|s| s.id == id).cloned() else { return Err((text, files)) };
-                self.chats.insert(id, Chat { session, items: vec![], agent: None, started_with: None, busy: None, compacting: false, usage: None, tool_clock: Default::default(), waiting: None, told: None, next: None, whole: false, queued: Default::default(), run: 0 });
+                self.chats.insert(id, Chat::new(session, vec![]));
                 self.active = Some(id);
                 id
             }
@@ -303,7 +325,7 @@ impl Studio {
         // current turn settles, so it lands in the transcript in the right place.
         if let Some(chat) = self.chats.get_mut(&id).filter(|c| c.busy.is_some()) {
             chat.queued.push_back((text, files));
-            self.chat_scroll.scroll_to_bottom();
+            chat.rows.to_end();
             cx.notify();
             return Ok(());
         }
@@ -365,7 +387,7 @@ impl Studio {
         chat.busy = Some(Instant::now());
         chat.told = Some(self.enabled_skills.clone());
         (chat.session.model, chat.session.effort) = (turn.model.clone(), turn.effort.clone());
-        self.chat_scroll.scroll_to_bottom();
+        chat.rows.to_end();
         self.start_turn(id, turn, cx);
         Ok(())
     }
@@ -374,6 +396,7 @@ impl Studio {
     pub(super) fn start_turn(&mut self, id: i64, turn: Turn, cx: &mut Context<Self>) {
         let settings = (self.prefs.can_edit || self.prefs.auto_all, self.prefs.compacting());
         let (Some(project), Some(chat)) = (self.project.clone(), self.chats.get_mut(&id)) else { return };
+        chat.used = Instant::now();
         let provider = chat.session.provider;
         let install = self.providers.get(&provider).and_then(|p| p.install.clone());
         if chat.started_with != Some(settings) {
@@ -415,6 +438,10 @@ impl Studio {
                                 for event in batch {
                                     this.agent_event(id, event, cx);
                                 }
+                                // Rows of this turn may have grown or shrunk out of sight.
+                                if let Some(chat) = this.chats.get(&id) {
+                                    chat.rows.resized_from(chat.items.iter().rposition(|i| matches!(i, Item::User { .. })).unwrap_or(0));
+                                }
                                 cx.notify();
                             });
                             if alive.is_err() {
@@ -451,7 +478,6 @@ impl Studio {
     }
 
     fn agent_event(&mut self, id: i64, event: AgentEvent, cx: &mut Context<Self>) {
-        let at_bottom = self.chat_scroll.max_offset().y + self.chat_scroll.offset().y < px(80.0);
         let mut save = false;
         let mut reload = false;
         let mut failure = None;
@@ -460,6 +486,7 @@ impl Studio {
         let mut finished = false;
         let mut motion = false;
         let Some(chat) = self.chats.get_mut(&id) else { return };
+        chat.used = Instant::now();
         match event {
             AgentEvent::Ready { account, billing, models, .. } => {
                 // Models can change while a chat is open (OpenCode refreshes them live), so the
@@ -627,9 +654,6 @@ impl Studio {
         if motion {
             self.sync_motion();
         }
-        if at_bottom && self.active == Some(id) {
-            self.chat_scroll.scroll_to_bottom();
-        }
     }
 
     /// Sends the next message the user typed while the agent was working, once it is free.
@@ -665,9 +689,7 @@ impl Studio {
         let page = v_flex()
             .size_full()
             .child(
-                div().id("transcript").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.chat_scroll).child(
-                    v_flex().w_full().max_w(px(820.0)).mx_auto().px(px(24.0)).pt(px(20.0)).pb(px(28.0)).gap(px(14.0)).children(rows),
-                ),
+                div().id("transcript").flex_1().min_h_0().child(rows),
             )
             .child(div().w_full().max_w(px(820.0)).mx_auto().px(px(24.0)).pb(px(18.0)).child(composer))
             .into_any_element();
@@ -696,11 +718,22 @@ impl Studio {
             .into_any_element()
     }
 
-    fn transcript(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(id) = self.active else { return vec![] };
-        let Some(chat) = self.chats.get(&id) else { return vec![] };
-        let mut rows: Vec<AnyElement> = vec![];
-        for (n, item) in chat.items.iter().enumerate() {
+    fn transcript(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((id, chat)) = self.active.and_then(|id| Some((id, self.chats.get_mut(&id)?))) else { return div().into_any_element() };
+        let state = chat.rows.sync(chat.items.len(), chat.busy.is_some() as usize + chat.queued.len());
+        let last = state.item_count().saturating_sub(1);
+        list(state, cx.processor(move |this: &mut Self, n: usize, window, cx| {
+            let column = v_flex().w_full().max_w(px(820.0)).mx_auto().px(px(24.0)).pt(px(if n == 0 { 20.0 } else { 0.0 })).pb(px(if n == last { 28.0 } else { 14.0 }));
+            div().w_full().child(column.children(this.chat_row(id, n, window, cx))).into_any_element()
+        }))
+        .size_full()
+        .into_any_element()
+    }
+
+    /// Row `n` of a chat: its items, then what its agent is doing, then messages waiting their turn.
+    fn chat_row(&self, id: i64, n: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let chat = self.chats.get(&id)?;
+        if let Some(item) = chat.items.get(n) {
             let key = SharedString::from(format!("row-{id}-{n}"));
             let row = match item {
                 Item::User { text: t, files } => v_flex()
@@ -714,7 +747,7 @@ impl Studio {
                     }))
                     .when(!files.is_empty(), |d| d.child(self.sent_files(&key, files, cx)))
                     .when(!t.is_empty(), |d| d.child(div().max_w(px(600.0)).px(px(15.0)).py(px(10.0)).rounded(px(18.0)).rounded_br(px(6.0)).bg(veil(0.09)).text_color(text()).text_size(px(14.0)).child(pick(format!("said-{key}"), t.clone())))),
-                Item::Assistant { id: item, text: t } => div().w_full().text_size(px(14.0)).line_height(px(22.0)).text_color(text()).child(TextView::markdown(SharedString::from(format!("md-{id}-{item}")), t.clone()).selectable(true)),
+                Item::Assistant { id: item, text: t } => div().w_full().text_size(px(14.0)).line_height(px(22.0)).text_color(text()).flex().flex_col().gap(px(14.0)).children(rows::pieces(t).into_iter().enumerate().map(|(i, part)| TextView::markdown(SharedString::from(format!("md-{id}-{item}-{i}")), t[part].to_string()).selectable(true))),
                 Item::Tool { id: call, name, detail, output, ok, ms } => self.call_chip(call, name, detail, output, *ok, *ms, cx),
                 Item::Gate { id: request, title, detail, session, answer } => self.gate(request, title, detail, *session, answer.as_deref(), cx),
                 Item::Plan { steps } => card().p(px(12.0)).gap(px(8.0)).child(label("Plan")).children(steps.iter().enumerate().map(|(i, (step, done))| check_row(format!("{key}-{i}"), step, *done, self.accent()))),
@@ -738,14 +771,15 @@ impl Studio {
                     if *tokens > 0 { format!(" · {:.1}k tokens in context", *tokens as f64 / 1000.0) } else { String::new() }
                 )),
             };
-            rows.push(enter(key, row, cx));
+            return Some(chat.rows.enter(n, row, window, cx).into_any_element());
         }
-        if let Some(started) = chat.busy {
+        let after = n - chat.items.len();
+        if let Some(started) = chat.busy.filter(|_| after == 0) {
             let waiting = chat.items.iter().any(|i| matches!(i, Item::Gate { answer: None, .. } | Item::Ask { state: AskState::Waiting, .. }));
             let seconds = started.elapsed().as_secs();
             let tasking = chat.tasking();
             let drawing = chat.items.iter().any(|i| matches!(i, Item::Picture { asset: None, error: None, .. }));
-            rows.push(
+            return Some(
                 h_flex()
                     .gap(px(9.0))
                     .text_size(px(13.0))
@@ -757,9 +791,10 @@ impl Studio {
             );
         }
         // Follow-ups typed while the agent works wait below the active turn until it settles.
-        for (n, (text, files)) in chat.queued.iter().enumerate() {
+        let n = after - chat.busy.is_some() as usize;
+        chat.queued.get(n).map(|(text, files)| {
             let key = format!("queued-{id}-{n}");
-            rows.push(
+
                 v_flex()
                     .w_full()
                     .items_end()
@@ -782,10 +817,8 @@ impl Studio {
                         )
                     })
                     .child(h_flex().gap(px(5.0)).text_size(px(11.5)).text_color(faint()).child(icon("clock", 12.0, faint())).child("Queued, sends when this turn finishes"))
-                    .into_any_element(),
-            );
-        }
-        rows
+                    .into_any_element()
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

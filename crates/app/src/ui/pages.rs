@@ -244,46 +244,65 @@ impl Studio {
         .detach();
     }
 
-    pub fn assets_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn assets_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        const CARD: f32 = 138.0;
+        const GAP: f32 = 10.0;
         let Some(library) = &self.library else { return self.need_project(cx) };
         let owned: std::collections::BTreeSet<&String> = library.assets.values().flat_map(|a| &a.clips).collect();
         // Animations of a model are listed with the model.
-        let assets: Vec<Asset> = library.assets.values().filter(|a| !owned.contains(&a.id)).cloned().collect();
+        let ids: Vec<String> = library.assets.keys().filter(|id| !owned.contains(id)).cloned().collect();
         let allowed = !self.pages.rights.read(cx).value().trim().is_empty();
-        let ids: Vec<String> = library.assets.keys().cloned().collect();
+        let some = !library.assets.is_empty();
+        let chosen = self.pages.asset.as_ref().and_then(|id| library.assets.get(id)).cloned();
+        // What the sidebar, the panel and the margins leave for the cards.
+        let taken = 60.0 + if self.prefs.sidebar { super::shell::SIDEBAR } else { 8.0 } + if chosen.is_some() { 310.0 } else { 0.0 };
+        let columns = (((f32::from(window.viewport_size().width) - taken + GAP) / (CARD + GAP)) as usize).max(1);
         let grid = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .p(px(24.0))
             .gap(px(14.0))
-            .child(h_flex().items_start().gap(px(12.0)).child(heading("Assets", "Files stay on this computer until they are uploaded.").flex_1().min_w_0()).child(button("export-all", Some("download-simple"), "Export all", Kind::Plain, !ids.is_empty(), Box::new(cx.listener(move |this, _, _, cx| this.export_assets(ids.clone(), cx))))))
+            .child(h_flex().items_start().gap(px(12.0)).child(heading("Assets", "Files stay on this computer until they are uploaded.").flex_1().min_w_0()).child(button("export-all", Some("download-simple"), "Export all", Kind::Plain, some, Box::new(cx.listener(|this, _, _, cx| {
+                let ids = this.library.as_ref().map(|l| l.assets.keys().cloned().collect()).unwrap_or_default();
+                this.export_assets(ids, cx)
+            })))))
             .child(h_flex().gap(px(8.0)).child(div().flex_1().child(Input::new(&self.pages.rights))).child(button("import", Some("upload-simple"), "Import files", Kind::Primary, allowed, Box::new(cx.listener(|this, _, _, cx| this.import_assets(cx))))))
-            .child(if assets.is_empty() {
+            .child(if ids.is_empty() {
                 empty("images", "No assets yet", "Say where your files came from, then import pictures, 3D models, sounds, videos or Roblox files.").into_any_element()
             } else {
-                div()
-                    .id("assets")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(h_flex().items_start().flex_wrap().gap(px(10.0)).children(assets.iter().map(|a| {
-                        let (id, on) = (a.id.clone(), self.pages.asset.as_ref() == Some(&a.id));
-                        card()
-                            .id(SharedString::from(format!("asset-{}", a.id)))
-                            .w(px(138.0))
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .when(on, |d| d.border_color(hex(self.accent(), 0.9)))
-                            .hover(|s| s.bg(veil(0.07)))
-                            .child(h_flex().h(px(104.0)).justify_center().rounded_t(px(13.0)).bg(hex(0, 0.2)).child(match library.picture(a) { None => icon(super::cloud::glyph(a.category), 34.0, muted()).into_any_element(), Some(p) => img(p).max_w(px(126.0)).max_h(px(if a.category == Category::Model { 100.0 } else { 84.0 })).object_fit(ObjectFit::Contain).into_any_element() }))
-                            .child(v_flex().p(px(9.0)).child(div().truncate().text_size(px(12.5)).child(a.name.clone())).child(div().truncate().text_size(px(11.0)).text_color(faint()).child(if a.upload == UploadState::Uploaded { "On Roblox" } else if a.roblox_id.is_some() { "Has Roblox ID" } else { "Local" })))
-                            .on_click(cx.listener(move |this, _, _, cx| this.select_asset(&id, cx)))
-                    })))
-                    .into_any_element()
+                // Only the lines on screen are built, and only their pictures are read.
+                uniform_list("assets", ids.len().div_ceil(columns), cx.processor(move |this: &mut Self, lines: std::ops::Range<usize>, _, cx| {
+                    lines.map(|line| {
+                        let cards = ids[line * columns..].iter().take(columns).filter_map(|id| Some(this.asset_card(this.library.as_ref()?.assets.get(id)?, CARD, cx))).collect::<Vec<_>>();
+                        h_flex().items_start().gap(px(GAP)).pb(px(GAP)).children(cards)
+                    }).collect::<Vec<_>>()
+                }))
+                .flex_1()
+                .min_h_0()
+                .into_any_element()
             });
-        let side = self.pages.asset.as_ref().and_then(|id| library.assets.get(id)).cloned().map(|a| self.asset_panel(&a, cx));
+        let side = chosen.map(|a| self.asset_panel(&a, cx));
         div().flex().size_full().child(grid).children(side).into_any_element()
+    }
+
+    fn asset_card(&self, a: &Asset, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (id, on) = (a.id.clone(), self.pages.asset.as_ref() == Some(&a.id));
+        let face = match self.library.as_ref().and_then(|l| l.picture(a)) {
+            None => icon(super::cloud::glyph(a.category), 34.0, muted()).into_any_element(),
+            Some(p) => super::pictures::pic(p, 126.0).max_w(px(126.0)).max_h(px(if a.category == Category::Model { 100.0 } else { 84.0 })).object_fit(ObjectFit::Contain).into_any_element(),
+        };
+        card()
+            .id(SharedString::from(format!("asset-{}", a.id)))
+            .w(px(width))
+            .flex_none()
+            .overflow_hidden()
+            .cursor_pointer()
+            .when(on, |d| d.border_color(hex(self.accent(), 0.9)))
+            .hover(|s| s.bg(veil(0.07)))
+            .child(h_flex().h(px(104.0)).justify_center().rounded_t(px(13.0)).bg(hex(0, 0.2)).child(face))
+            .child(v_flex().p(px(9.0)).child(div().truncate().text_size(px(12.5)).child(a.name.clone())).child(div().truncate().text_size(px(11.0)).text_color(faint()).child(if a.upload == UploadState::Uploaded { "On Roblox" } else if a.roblox_id.is_some() { "Has Roblox ID" } else { "Local" })))
+            .on_click(cx.listener(move |this, _, _, cx| this.select_asset(&id, cx)))
     }
 
     fn asset_panel(&self, a: &Asset, cx: &mut Context<Self>) -> AnyElement {
@@ -292,7 +311,7 @@ impl Studio {
         let row = |k: &'static str, v: String| h_flex().items_start().gap(px(10.0)).text_size(px(12.5)).child(div().w(px(76.0)).flex_none().text_color(faint()).child(k)).child(div().min_w_0().child(v));
         let mut body = v_flex().gap(px(12.0));
         if a.category == Category::Model {
-            body = body.child(self.viewer(a, 250.0, 12.0, true, cx)).children(self.clip_row(&a.id, cx)).children(self.model_facts(&a.id, cx)).children(self.viewers.size(&a.id).map(|s| row("Size", format!("{:.2} × {:.2} × {:.2}", s[0], s[1], s[2]))));
+            body = body.child(self.viewer(a, 250.0, 12.0, true, cx)).children(self.clip_row(&a.id, cx)).children(self.model_facts(&a.id, cx)).children(self.viewers.size(&a.id, cx).map(|s| row("Size", format!("{:.2} × {:.2} × {:.2}", s[0], s[1], s[2]))));
         } else if !a.category.is_picture() {
             let open = path.clone();
             body = body
@@ -300,7 +319,7 @@ impl Studio {
                 .child(row("Kind", format!("{} (.{})", a.category.noun(), a.format)))
                 .when(matches!(a.category, Category::Audio | Category::Video), |d| d.child(button("play-asset", Some("play"), "Play", Kind::Plain, true, Box::new(cx.listener(move |_, _, _, cx| cx.open_with_system(&open))))));
         } else {
-            body = body.child(h_flex().h(px(190.0)).justify_center().rounded(px(12.0)).bg(checker()).overflow_hidden().child(img(path.clone()).max_w(px(240.0)).max_h(px(170.0)).object_fit(ObjectFit::Contain))).child(row("Size", format!("{} × {}", a.width, a.height)));
+            body = body.child(h_flex().h(px(190.0)).justify_center().rounded(px(12.0)).bg(checker()).overflow_hidden().child(super::pictures::pic(path.clone(), 240.0).max_w(px(240.0)).max_h(px(170.0)).object_fit(ObjectFit::Contain))).child(row("Size", format!("{} × {}", a.width, a.height)));
         }
         body = body
             .child(row("Source", a.source.clone()))
@@ -1219,7 +1238,7 @@ fn slice_preview(a: &Asset, path: PathBuf, insets: [u32; 4]) -> Div {
     div().relative().w(px(w)).h(px(h)).rounded(px(8.0)).overflow_hidden().children(nine_slice((a.width, a.height), insets, 1.0, w, h).into_iter().filter(|(s, d)| s[2] > 0.0 && s[3] > 0.0 && d[2] > 0.0 && d[3] > 0.0).map(|(s, d)| {
         // Scale the whole image so this part fills its cell, then clip to the cell.
         let (kx, ky) = (d[2] / s[2], d[3] / s[3]);
-        div().absolute().overflow_hidden().left(px(d[0])).top(px(d[1])).w(px(d[2])).h(px(d[3])).child(img(path.clone()).absolute().left(px(-s[0] * kx)).top(px(-s[1] * ky)).w(px(a.width as f32 * kx)).h(px(a.height as f32 * ky)).object_fit(ObjectFit::Fill))
+        div().absolute().overflow_hidden().left(px(d[0])).top(px(d[1])).w(px(d[2])).h(px(d[3])).child(super::pictures::pic(path.clone(), a.width.max(a.height) as f32).absolute().left(px(-s[0] * kx)).top(px(-s[1] * ky)).w(px(a.width as f32 * kx)).h(px(a.height as f32 * ky)).object_fit(ObjectFit::Fill))
     }))
 }
 

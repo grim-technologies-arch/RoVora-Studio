@@ -6,6 +6,33 @@ A desktop workspace for building Roblox games with coding agents. Describe a scr
 
 RoVora Studio is a development tool for places you are authorised to edit. It talks to Roblox Studio only through Roblox's own Studio MCP server and never touches the game client.
 
+## Overview
+
+1. **Describe it.** Ask Claude Code or Codex, signed in with your own account, for a screen, a script, a picture or a 3D model.
+2. **See it.** Screens open on a design canvas with eight devices, and models turn and play their animations in the chat.
+3. **Review it.** Every change is shown before it reaches Roblox Studio. Uploads ask first, unless you turn on automatic ones.
+4. **Play it.** Apply the change, playtest it in Studio, and undo it without losing your own edits.
+
+## Latest update: long projects stay fast
+
+This is in the source and not yet in the installer, which is still 0.1.1.
+
+Measured on one Windows 11 PC with a made-up project of 4,000 chat rows, 40 models and 60 pictures:
+
+| | Before | Now |
+| --- | --- | --- |
+| Long chat while an agent works | 3 frames per second | 75 |
+| Scrolling a long chat | 4 frames per second | 259 |
+| Highest memory use | 1,402 MB | 252 MB |
+
+- Chat and Assets draw only what is on screen.
+- Pictures load at the size they are shown, and unused ones are freed.
+- Only changed chat rows are saved.
+- The window no longer drops to 30 frames per second beside Studio.
+- Agents of chats you have not used for 15 minutes stop, and start again with your next message.
+
+Repeat the measurement with a build that has the `driver` and `gpui-kit/driver-in-release` features: `node tests/speed.mjs <program> <empty folder>`.
+
 ## What works
 
 | Area | State |

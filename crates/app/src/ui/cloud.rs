@@ -258,11 +258,16 @@ impl Studio {
             } else {
                 self.cloud.loose.push((request, AskState::Waiting));
             }
-            self.chat_scroll.scroll_to_bottom();
+            if let Some(chat) = owner { self.to_end(chat); }
             cx.notify();
         }
         self.settle_uploads(cx);
         self.auto_tick(cx);
+        // Each agent is a program of its own, often larger than this one.
+        let active = self.active;
+        for chat in self.chats.iter_mut().filter(|(id, _)| Some(**id) != active).map(|(_, c)| c).filter(|c| c.resting()) {
+            (chat.agent, chat.started_with) = (None, None);
+        }
         // An agent that stopped waiting takes its question back.
         let gone: Vec<String> = self.cloud.loose.iter().filter(|(r, s)| *s == AskState::Waiting && !r.id.starts_with("local-") && !root.join(".rovora/requests").join(format!("{}.ask.json", r.id)).exists()).map(|(r, _)| r.id.clone()).collect();
         if !gone.is_empty() {
@@ -321,6 +326,8 @@ impl Studio {
             }
         }
         if let Some(chat) = chat {
+            // The card changes its height, wherever it is.
+            self.chats[&chat].rows.resized();
             self.save_chat(chat);
         }
         for (r, state) in &mut self.cloud.loose {
@@ -397,6 +404,8 @@ impl Studio {
                     let [w, d, h] = made.size;
                     this.tell(&request.id, true, &format!("Made asset:{} in Blender: {} triangles, {w:.1} wide, {d:.1} deep and {h:.1} high in studs.{}", asset.id, made.triangles, if made.clips.is_empty() { String::new() } else { format!(" Clips: {}.", made.clips.iter().map(|(n, s)| format!("{n} ({s:.1} s)")).collect::<Vec<_>>().join(", ")) } + if made.off > 0.03 { " Part of the movement bends the mesh in a way bones cannot repeat, so it will look different in Roblox. Move, turn and scale whole parts or bones instead of single vertices." } else { "" }));
                     this.viewers.forget(&asset.id, cx);
+                    // The same model may have been drawn again.
+                    if let Some(drawn) = this.library.as_ref().and_then(|l| l.picture(&asset)) { super::pictures::forget(&drawn, cx); }
                     // A corrected model takes the place of its first try, unless that one went to Roblox.
                     let older: Vec<String> = this.library.iter().flat_map(|l| l.assets.values()).filter(|a| a.id == asset.id || (a.name == asset.name && a.roblox_id.is_none())).map(|a| a.id.clone()).collect();
                     if let Some(chat) = chat.as_ref().and_then(|(id, _)| this.chats.get_mut(id)) {
@@ -404,7 +413,7 @@ impl Studio {
                         chat.items.push(Item::Model { asset: asset.id.clone() });
                     }
                     this.set_ask(&request.id, AskState::Done(format!("Made {} in Blender", asset.name)), cx);
-                    this.chat_scroll.scroll_to_bottom();
+                    if let Some((id, _)) = &chat { this.to_end(*id); }
                 }
                 // The agent reads why and can correct its script.
                 Err(e) => {
@@ -721,7 +730,7 @@ impl Studio {
                     .bg(hex(0x1B1B1E, 1.0))
                     .cursor_pointer()
                     .hover(|s| s.border_color(veil(0.22)))
-                    .child(img(path).size_full().object_fit(ObjectFit::Contain))
+                    .child(super::pictures::pic(path, w.max(h)).size_full().object_fit(ObjectFit::Contain))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.cloud.zoom = Some(big.clone());
                         cx.notify();
@@ -777,7 +786,7 @@ impl Studio {
             };
             h_flex()
                 .gap(px(11.0))
-                .child(h_flex().size(px(44.0)).flex_none().justify_center().rounded(px(9.0)).overflow_hidden().bg(veil(0.05)).child(match path { None => icon(glyph(a.category), 22.0, muted()).into_any_element(), Some(p) => img(p.clone()).size(px(38.0)).object_fit(ObjectFit::Contain).into_any_element() }))
+                .child(h_flex().size(px(44.0)).flex_none().justify_center().rounded(px(9.0)).overflow_hidden().bg(veil(0.05)).child(match path { None => icon(glyph(a.category), 22.0, muted()).into_any_element(), Some(p) => super::pictures::pic(p.clone(), 38.0).size(px(38.0)).object_fit(ObjectFit::Contain).into_any_element() }))
                 .child(v_flex().flex_1().min_w_0().child(div().truncate().text_size(px(13.0)).child(a.name.clone())).child(div().truncate().text_size(px(11.5)).text_color(faint()).child(note)))
                 .when(a.roblox_id.is_some() && upload, |d| d.child(icon("check-circle", 15.0, hex(GOOD, 0.9))))
         });
@@ -835,7 +844,7 @@ impl Studio {
                 .border_color(line())
                 .bg(hex(0x1B1B1E, 1.0))
                 .cursor_pointer()
-                .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+                .child(super::pictures::pic(path.clone(), w.max(*h) * scale).size_full().object_fit(ObjectFit::Contain))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.cloud.zoom = None;
                     cx.notify();

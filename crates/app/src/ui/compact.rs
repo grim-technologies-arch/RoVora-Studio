@@ -170,7 +170,7 @@ impl Studio {
             chat.items.push(Item::Notice { text: "Codex decides by itself what to keep, so the words after /compact were not used.".into(), bad: false });
         }
         (chat.busy, chat.compacting) = (Some(Instant::now()), true);
-        self.chat_scroll.scroll_to_bottom();
+        chat.rows.to_end();
         self.start_turn(id, turn, cx);
         true
     }

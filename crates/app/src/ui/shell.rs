@@ -8,7 +8,7 @@ use rovora_project::Ownership;
 
 use super::{theme::*, *};
 
-const SIDEBAR: f32 = 226.0;
+pub const SIDEBAR: f32 = 226.0;
 
 type Run = Box<dyn Fn(&mut Studio, &mut Window, &mut Context<Studio>)>;
 
@@ -540,6 +540,8 @@ pub fn mark(size_: f32, accent: u32) -> impl IntoElement {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "driver")]
+        let began = Instant::now();
         self.stage.sharpness.set(window.scale_factor());
         for act in std::mem::take(&mut self.fill) {
             act(self, window, cx);
@@ -653,5 +655,10 @@ impl Render for Studio {
             .children(self.palette_view(cx))
             .child(deferred(self.toast_stack(cx)).with_priority(6))
             .children(self.glide_mark())
+            .map(|d| {
+                #[cfg(feature = "driver")]
+                let d = d.child(deferred(super::pace::meter(began)).with_priority(99));
+                d
+            })
     }
 }

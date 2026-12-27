@@ -22,24 +22,35 @@ pub struct Model {
 pub struct Clip {
     pub name: String,
     pub fps: f32,
-    pub frames: Vec<Vec<[f32; 3]>>,
+    /// Positions while loading. `pack` turns them into `packed`.
+    frames: Vec<Vec<[f32; 3]>>,
+    /// Half the size of plain numbers: each is a share of `span`, which is finer than a pixel.
+    packed: Vec<Vec<[i16; 3]>>,
+    span: f32,
     /// The end meets the start, so it can repeat without a jump.
     pub loops: bool,
     room: Room,
 }
 
 impl Clip {
+    fn pack(&mut self) {
+        self.span = self.frames.iter().flatten().flatten().fold(1e-6f32, |m, v| m.max(v.abs()));
+        let share = i16::MAX as f32 / self.span;
+        self.packed = std::mem::take(&mut self.frames).into_iter().map(|f| f.into_iter().map(|p| p.map(|v| (v * share).round() as i16)).collect()).collect();
+    }
+
     pub fn seconds(&self) -> f32 {
-        self.frames.len() as f32 / self.fps.max(1.0)
+        self.packed.len() as f32 / self.fps.max(1.0)
     }
 
     /// The positions at a moment, blended between the two nearest frames.
     pub fn at(&self, seconds: f32) -> Vec<[f32; 3]> {
-        let count = self.frames.len();
+        let count = self.packed.len();
+        let share = self.span / i16::MAX as f32;
         let place = (seconds * self.fps).rem_euclid(count.max(1) as f32);
         let (i, t) = (place as usize % count.max(1), place.fract());
         let next = if i + 1 < count { i + 1 } else if self.loops { 0 } else { i };
-        self.frames[i].iter().zip(&self.frames[next]).map(|(a, b)| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t)).collect()
+        self.packed[i].iter().zip(&self.packed[next]).map(|(a, b)| [0, 1, 2].map(|k| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t) * share)).collect()
     }
 }
 
@@ -153,6 +164,7 @@ impl Model {
             if c.loops && c.frames.len() > 2 {
                 c.frames.pop();
             }
+            c.pack();
         }
         Ok(self)
     }
@@ -623,7 +635,9 @@ mod tests {
         let up = m.positions.iter().map(|p| [p[0], p[1] + 1.5, p[2]]).collect();
         m.clips.push(Clip { name: "Jump".into(), fps: 1.0, frames: vec![m.positions.clone(), up], ..Default::default() });
         m.clips[0].room = Room::around(m.clips[0].frames.iter());
-        assert_eq!(m.clips[0].at(0.5)[0][1], m.positions[0][1] + 0.75);
+        m.clips[0].pack();
+        // Stored positions are rounded, by far less than a pixel.
+        assert!((m.clips[0].at(0.5)[0][1] - (m.positions[0][1] + 0.75)).abs() < 1e-4);
         for (w, h) in [(120, 60), (50, 110)] {
             for step in 0..40 {
                 let look = Look { yaw: step as f32 * 0.4, pitch: (step as f32 * 0.7).sin() * 1.5, clip: Some((0, step as f32 / 20.0)), shadow: step % 2 == 0, ..Default::default() };

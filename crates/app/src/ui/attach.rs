@@ -63,13 +63,13 @@ fn about(file: &Attachment) -> String {
 fn face(name: &str, file: Option<&Attachment>, cx: &App) -> Div {
     let look = file.filter(|f| f.kind == What::Image).and_then(|f| f.views.first());
     if let Some(picture) = look {
-        return div().size(px(58.0)).rounded(px(12.0)).border_1().border_color(veil(0.12)).bg(veil(0.05)).child(img(picture.clone()).size_full().rounded(px(11.0)).object_fit(ObjectFit::Cover));
+        return div().size(px(58.0)).rounded(px(12.0)).border_1().border_color(veil(0.12)).bg(veil(0.05)).child(super::pictures::pic(picture.clone(), 116.0).size_full().rounded(px(11.0)).object_fit(ObjectFit::Cover));
     }
     // A video or page shows its first picture in place of the icon.
     let small = file.and_then(|f| matches!(f.kind, What::Video | What::Document).then(|| f.views.first()).flatten());
     let tile = h_flex().size(px(40.0)).flex_none().justify_center().rounded(px(9.0)).bg(veil(0.08)).map(|d| match (file, small) {
         (None, _) => d.child(blocks(SharedString::from(format!("opening-{name}")), muted(), cx)),
-        (_, Some(picture)) => d.child(img(picture.clone()).size_full().rounded(px(9.0)).object_fit(ObjectFit::Cover)),
+        (_, Some(picture)) => d.child(super::pictures::pic(picture.clone(), 80.0).size_full().rounded(px(9.0)).object_fit(ObjectFit::Cover)),
         (Some(f), None) => d.child(icon(glyph(f.kind), 19.0, muted())),
     });
     h_flex()

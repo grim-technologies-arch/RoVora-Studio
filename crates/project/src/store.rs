@@ -90,7 +90,7 @@ impl Store {
     }
 
     fn prepare(mut db: Connection) -> Result<Self> {
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 4000;").map_err(sql)?;
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 4000;").map_err(sql)?;
         let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).map_err(sql)? as usize;
         if version > MIGRATIONS.len() {
             return Err("This history was created by a newer RoVora Studio. Update the app to open it.".into());
@@ -165,17 +165,23 @@ impl Store {
         self.db.execute("DELETE FROM sessions WHERE id = ?1", [id]).map(drop).map_err(sql)
     }
 
-    /// Replaces the saved transcript of a session.
-    pub fn save_items<T: Serialize>(&mut self, session: i64, items: &[T]) -> Result<()> {
+    /// Writes the rows that changed and drops the ones past `count`.
+    pub fn save_rows<T: Serialize>(&mut self, session: i64, changed: &[(usize, &T)], count: usize) -> Result<()> {
         let tx = self.db.transaction().map_err(sql)?;
-        tx.execute("DELETE FROM items WHERE session = ?1", [session]).map_err(sql)?;
+        tx.execute("DELETE FROM items WHERE session = ?1 AND seq >= ?2", params![session, count as i64]).map_err(sql)?;
         {
-            let mut insert = tx.prepare("INSERT INTO items VALUES (?1, ?2, ?3)").map_err(sql)?;
-            for (i, item) in items.iter().enumerate() {
-                insert.execute(params![session, i as i64, encode(item)?]).map_err(sql)?;
+            let mut put = tx.prepare("INSERT INTO items VALUES (?1, ?2, ?3) ON CONFLICT(session, seq) DO UPDATE SET json = ?3").map_err(sql)?;
+            for (n, item) in changed {
+                put.execute(params![session, *n as i64, encode(item)?]).map_err(sql)?;
             }
         }
         tx.commit().map_err(sql)
+    }
+
+    /// How many rows a session has, when they are numbered without gaps.
+    pub fn rows(&self, session: i64) -> Result<usize> {
+        let (count, last): (i64, i64) = self.db.query_row("SELECT count(*), coalesce(max(seq), -1) FROM items WHERE session = ?1", [session], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?;
+        if count == last + 1 { Ok(count as usize) } else { Err("Some rows are missing".into()) }
     }
 
     pub fn items<T: DeserializeOwned>(&self, session: i64) -> Result<Vec<T>> {
@@ -265,7 +271,10 @@ mod tests {
         let path = dir.path().join("x/history.db");
         let mut s = Store::open(&path).unwrap();
         let id = s.create_session("p", Provider::Claude, "Hi").unwrap();
-        s.save_items(id, &["a", "b"]).unwrap();
+        s.save_rows(id, &[(0, &"a"), (1, &"x"), (2, &"y")], 3).unwrap();
+        // Only the changed row is written, and rows past the end go.
+        s.save_rows(id, &[(1, &"b")], 2).unwrap();
+        assert_eq!(s.rows(id), Ok(2));
         s.set_setting("glass", &0.7).unwrap();
         let t = StudioTarget { studio_id: "1".into(), studio_name: "n".into(), place_id: 0, game_id: 0, place_name: "Test".into() };
         let snap = |n: &str| Snapshot { screen_id: "shop".into(), instances: [(n.to_string(), rovora_design::compiler::Instance { class: "Frame".into(), name: n.into(), parent: None, props: Default::default() })].into() };
