@@ -7263,6 +7263,8 @@ dependencies = [
  "rovora-render",
  "serde_json",
  "tempfile",
+ "ureq",
+ "url",
 ]
 
 [[package]]

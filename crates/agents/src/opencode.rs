@@ -134,21 +134,97 @@ fn init_host(install: &crate::Install) -> Result<(), String> {
     Ok(())
 }
 
+fn merged_no_proxy(envs: &[(String, String)]) -> String {
+    // Upstream's `apply_loopback_no_proxy`: keep the user's entries and add loopback.
+    let inherited = [
+        std::env::var("NO_PROXY").unwrap_or_default(),
+        std::env::var("no_proxy").unwrap_or_default(),
+    ];
+    let engine = envs.iter().rev().find(|(k, _)| k == "NO_PROXY").map(|(_, v)| v.as_str()).unwrap_or("");
+    let mut seen = std::collections::BTreeSet::new();
+    let mut merged: Vec<&str> = Vec::new();
+    for source in [inherited[0].as_str(), inherited[1].as_str(), engine, "127.0.0.1,localhost,::1"] {
+        for entry in source.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if seen.insert(entry) {
+                merged.push(entry);
+            }
+        }
+    }
+    merged.join(",")
+}
+
 fn service_env_map() -> Result<Vec<(String, String)>, String> {
     let value = infinite_core::engine::service_env().map_err(|e| format!("OpenCode Infinite engine could not prepare its proxy: {e}"))?;
-    Ok(value
+    let mut envs: Vec<(String, String)> = value
         .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-        .collect())
+        .filter_map(|(k, v)| v.as_str().filter(|s| !s.is_empty()).map(|s| (k.clone(), s.to_string())))
+        .collect();
+    let has = |envs: &[(String, String)], key: &str| envs.iter().any(|(k, _)| k == key);
+    // An inherited OPENCODE_CONFIG_CONTENT makes the engine skip building its own; rebuild it so a
+    // RoVora started from an OpenCode shell still gets the context limits.
+    if !has(&envs, "OPENCODE_CONFIG_CONTENT") {
+        let cfg = serde_json::json!({
+            "providers": {
+                "opencode": {
+                    "models": {
+                        "deepseek-v4.1-flash-free": { "limit": { "context": 262_144 } },
+                        "nemotron-3.5-lightning-free": { "limit": { "context": 490_000 } },
+                        "big-pickle": { "limit": { "context": 305_000, "input": 305_000 } },
+                    }
+                }
+            }
+        });
+        envs.push(("OPENCODE_CONFIG_CONTENT".into(), cfg.to_string()));
+    }
+    // The overrides the upstream desktop host puts on its sidecar (shell_env.rs:apply_service_overrides).
+    envs.push(("OPENCODE_EXPERIMENTAL_ICON_DISCOVERY".into(), "true".into()));
+    envs.push(("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into()));
+    envs.push(("OPENCODE_CLIENT".into(), "desktop".into()));
+    if !cfg!(debug_assertions) {
+        let current = std::env::var("OPENCODE_FLAGS").unwrap_or_default();
+        let mut flags: Vec<String> = current.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect();
+        // Release builds ship with this disabled, as the desktop host does.
+        if !flags.iter().any(|f| f == "-google_ai_plan") {
+            flags.push("-google_ai_plan".into());
+        }
+        envs.push(("OPENCODE_FLAGS".into(), flags.join(",")));
+    }
+    let no_proxy = merged_no_proxy(&envs);
+    envs.retain(|(k, _)| k != "NO_PROXY" && k != "no_proxy");
+    envs.push(("NO_PROXY".into(), no_proxy.clone()));
+    envs.push(("no_proxy".into(), no_proxy));
+    Ok(envs)
 }
+
+const MANAGED_ENV: &[&str] = &[
+    "OPENCODE_CONFIG_CONTENT",
+    // Never set here. Listed so that one from the environment is not passed on.
+    "OPENCODE_INFINITE_AUTO_JB_FILE",
+    "OPENCODE_INFINITE_FREE_RETRY",
+    "OPENCODE_DISABLE_CHANNEL_DB",
+    "OPENCODE_NATIVE_DIR",
+    "OPENCODE_CLIENT",
+    "OPENCODE_EXPERIMENTAL_ICON_DISCOVERY",
+    "OPENCODE_EXPERIMENTAL_FILEWATCHER",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
 
 fn spawn_server(bin: &Path, port: u16, password: &str, envs: &[(String, String)]) -> Result<Child, String> {
     let mut command = rovora_process::command(bin);
     command.arg("serve").arg("--hostname").arg("127.0.0.1").arg("--port").arg(port.to_string());
     command.current_dir(std::env::temp_dir());
     command.env("OPENCODE_SERVER_PASSWORD", password);
+    // A parent OpenCode/desktop shell may carry stale copies; the engine's values always win.
+    for key in MANAGED_ENV {
+        command.env_remove(key);
+    }
     for (key, value) in envs {
         command.env(key, value);
     }
@@ -1233,6 +1309,11 @@ impl Actor {
             }
             "session.step.failed" => {
                 if text_at(&data, "/error/type") == LIMIT_ERROR {
+                    // One owner for the rotation and the resume: hand the session to the watch
+                    // loop from our own feed too, in case its feed missed the failure.
+                    if !data_sid.is_empty() {
+                        let _ = infinite_core::watch::request_limit_recovery(data_sid);
+                    }
                     self.note_limit(tx);
                 }
             }
@@ -1250,6 +1331,9 @@ impl Actor {
                 let error_type = text_at(&data, "/error/type");
                 let message = text_at(&data, "/error/message");
                 if error_type == LIMIT_ERROR {
+                    if !data_sid.is_empty() {
+                        let _ = infinite_core::watch::request_limit_recovery(data_sid);
+                    }
                     self.note_limit(tx);
                 } else {
                     let text = if message.is_empty() { if error_type.is_empty() { "OpenCode ended the turn without saying why".into() } else { error_type.to_string() } } else { message.to_string() };

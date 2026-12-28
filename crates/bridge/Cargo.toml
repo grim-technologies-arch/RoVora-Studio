@@ -14,6 +14,8 @@ rovora-design.workspace = true
 rovora-render.workspace = true
 rovora-project.workspace = true
 serde_json.workspace = true
+ureq = "3"
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

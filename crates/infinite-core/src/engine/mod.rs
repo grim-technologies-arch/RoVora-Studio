@@ -989,7 +989,6 @@ pub fn proxy_env() -> Result<Value, String> {
 
 /// Port of `serviceEnv` (`infinite.ts:475`).
 pub fn service_env() -> Result<Value, String> {
-    crate::agents_md::start_refresh();
     let mut map = proxy_env()?.as_object().cloned().unwrap_or_default();
     map.insert(
         "OPENCODE_DISABLE_CHANNEL_DB".into(),
@@ -1019,18 +1018,7 @@ pub fn service_env() -> Result<Value, String> {
         .ok()
         .is_none_or(|v| v.is_empty())
     {
-        // The file must match the saved switch before the sidecar reads it: a rebuild can change
-        // `agents/default.md`, and a fresh install has no file yet.
-        if let Err(err) = crate::agents_md::sync() {
-            eprintln!("agents-md sync failed: {err}");
-        }
-        // While Auto JB has text, the sidecar loads this file instead of the project's AGENTS.md.
-        map.insert(
-            "OPENCODE_INFINITE_AUTO_JB_FILE".into(),
-            Value::String(crate::agents_md::instruction_file().to_string_lossy().into_owned()),
-        );
         let cfg = serde_json::json!({
-            "instructions": crate::agents_md::instructions(),
             "providers": {
                 "opencode": {
                     "models": {
